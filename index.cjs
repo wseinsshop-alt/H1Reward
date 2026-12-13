@@ -29,8 +29,9 @@ async function collect(page, reserve) {
     r.request().method() === 'POST', { timeout: 20000 }).catch(() => null)
   await spin.click({ timeout: 5000 })
   const result = await response
+  const data = result ? await result.json().catch(() => null) : null
+  if (data?.need_payment === true) return 'locked'
   if (result?.ok()) {
-    const data = await result.json().catch(() => null)
     if (data?.claimed === false) return 'wait'
     if (data?.claimed === true) return 'success'
   }

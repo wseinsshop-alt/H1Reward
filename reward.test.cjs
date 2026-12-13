@@ -40,6 +40,7 @@ for (const [label, html, body, clicks, closed] of [
   ['waiting','<button aria-disabled="true">Приходите завтра</button>',{},0,false],
   ['disabled',spin.replace('false','true'),{},0,false],
   ['payment required','<a href="/balance?from=bonus">Пополнить баланс</a>',{},0,true],
+  ['payment required after click',spin,{need_payment:true,claimed:false},1,true],
   ['lost response',spin,null,1,true]
 ]) test(label, async () => {
   const context = await browser.newContext()

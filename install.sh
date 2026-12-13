@@ -9,50 +9,108 @@ app_dir=/opt/h1reward
 unit_path="/etc/systemd/system/$service.service"
 source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
-rule='────────────────────────────────────────────────────────'
-accent='' bold='' green='' red='' reset=''
+accent='' second='' bold='' green='' red='' reset=''
 if [[ -t 1 && -t 2 && ${TERM:-dumb} != dumb && ! -v NO_COLOR ]]; then
-  accent=$'\033[1;36m'
-  bold=$'\033[1m'
-  green=$'\033[1;32m'
-  red=$'\033[1;31m'
-  reset=$'\033[0m'
+  accent=$'\033[1;34m' second=$'\033[1;36m'
+  if [[ $TERM == *256color* || ${COLORTERM:-} == truecolor ]]; then
+    accent=$'\033[38;5;111m' second=$'\033[38;5;87m'
+  fi
+  bold=$'\033[1m' green=$'\033[1;32m' red=$'\033[1;31m' reset=$'\033[0m'
 fi
 
-fail() {
-  printf '\n%sОшибка установки%s\n  %s\n' "$red" "$reset" "$1" >&2
-  exit 1
+phases=(
+  'Пакеты Ubuntu и доступ к экрану'
+  'Node.js 22'
+  'Браузер и приложение'
+  'Запуск по расписанию'
+)
+
+banner() {
+  local width=${COLUMNS:-} size
+  if [[ -z $width && -t 0 ]] && size=$(stty size 2>/dev/null); then width=${size##* }; fi
+  width=${width:-80}
+  printf '\n'
+  if [[ $width =~ ^[0-9]{1,3}$ ]] && (( 10#$width >= 42 )); then
+    printf '  %s%s %s%s%s\n' "$accent" '█  █ ▄█ ' "$second" '█▀▀▄ █▀▀▀ █   █ ▄▀▀▄ █▀▀▄ █▀▀▄' "$reset"
+    printf '  %s%s %s%s%s\n' "$accent" '█▀▀█  █ ' "$second" '█▄▄▀ █▀▀  █ █ █ █▄▄█ █▄▄▀ █  █' "$reset"
+    printf '  %s%s %s%s%s\n' "$accent" '█  █ ▄█▄' "$second" '█ ▀▄ █▄▄▄ ▀▄▀▄▀ █  █ █ ▀▄ █▄▄▀' "$reset"
+    printf '\n'
+  fi
+  printf '  %sH1Reward%s  /  Ежедневный бонус H1Cloud\n' "$bold" "$reset"
+  printf '  %s%s%s  ·  Ubuntu 22.04 или 24.04  /  Chromium\n' "$second" "$1" "$reset"
 }
 
 section() {
-  printf '\n%s%s%s\n  %s%s%s\n%s%s%s\n\n' \
-    "$accent" "$rule" "$reset" "$bold" "$1" "$reset" "$accent" "$rule" "$reset"
+  printf '\n  %s◆%s  %s%s%s\n\n' "$accent" "$reset" "$bold" "$1" "$reset"
 }
 
 stage() {
-  section "$1/4 · $2"
+  local i total=${#phases[@]}
+  printf '\n  %s' "$accent"
+  for ((i=1; i<=total; i++)); do
+    if (( i < $1 )); then printf '━'
+    elif (( i == $1 )); then printf '●'
+    else printf '·'; fi
+  done
+  printf '%s  %02d/%02d  %s%s%s\n' "$reset" "$1" "$total" "$bold" "${phases[$1-1]}" "$reset"
+}
+
+fail() {
+  printf '\n  %s×%s  %s\n\n' "$red" "$reset" "$1" >&2
+  exit 1
+}
+
+# Only package managers use this helper. Keep interactive prompts on the terminal.
+task() {
+  local label=$1 log code started=$SECONDS
+  shift
+  printf '         %s›%s  %s\n' "$second" "$reset" "$label"
+  if [[ ${INSTALL_VERBOSE:-0} == 1 ]]; then
+    "$@"
+    return
+  fi
+  log=$(mktemp) || return 1
+  if "$@" >"$log" 2>&1; then
+    rm -f -- "$log"
+    if (( SECONDS - started >= 5 )); then
+      printf '         %s✓%s  %s с\n' "$green" "$reset" "$((SECONDS-started))"
+    fi
+  else
+    code=$?
+    printf '  %s×%s  %s (код %d)\n' "$red" "$reset" "$label" "$code" >&2
+    tail -n 25 "$log" >&2
+    rm -f -- "$log"
+    return "$code"
+  fi
+}
+
+commands() {
+  section 'Управление на VPS'
+  printf '  Статус    sudo systemctl status h1reward --no-pager\n'
+  printf '  Журнал    sudo journalctl -u h1reward -n 30 -f\n\n'
+}
+
+next_steps() {
+  section 'Вход через H1Cloud'
+  printf '  В терминале компьютера замените SERVER_IP адресом VPS.\n'
+  printf '  Для другого пользователя замените root и добавьте sudo перед bash.\n'
+  printf '\n  %sБраузер%s  ·  команда для компьютера\n\n' "$second" "$reset"
+  printf '  ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:16081:127.0.0.1:6081 root@SERVER_IP bash %s/current/vnc-login.sh\n' "$app_dir"
+  printf '\n  Задайте временный пароль и откройте ссылку из терминала.\n'
+  printf '  Войдите в H1Cloud и откройте раздел «Бонусы и друзья».\n'
+  printf '  Закройте просмотр и нажмите Ctrl+C в терминале подключения.\n'
+  printf '\n  %sTigerVNC%s  ·  другой способ входа\n\n' "$second" "$reset"
+  printf '  ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:15910:127.0.0.1:15911 root@SERVER_IP bash %s/current/vnc-login.sh --tiger\n' "$app_dir"
+  commands
 }
 
 done_message() {
-  printf '\n  %s[OK]%s %s\n' "$green" "$reset" "$1"
-}
-
-banner() {
-  printf '\n%s%s\n' "$accent" "$rule"
-  cat <<'BANNER'
-       _   _   _     ____                         _
-      | | | | / |   |  _ \ _____      ____ _ _ __| |
-      | |_| | | |   | |_) / _ \ \ /\ / / _' | '__| |
-      |  _  | | |   |  _ <  __/\ V  V / (_| | |  | |
-      |_| |_| |_|   |_| \_\___| \_/\_/ \__,_|_|  |_|
-BANNER
-  printf '%s\n  %sH1Reward%s · Установка на VPS\n%s%s%s\n' \
-    "$reset" "$bold" "$reset" "$accent" "$rule" "$reset"
+  printf '         %s✓%s  %s\n' "$green" "$reset" "$1"
 }
 
 prompt() {
   local answer
-  printf '  %s [%s] > ' "$1" "$2" >&2
+  printf '  %s  %s[%s]%s  ›  ' "$1" "$second" "$2" "$reset" >&2
   IFS= read -r answer || fail 'Ввод прерван.'
   answer="${answer%$'\r'}"
   answer="${answer:-$2}"
@@ -63,19 +121,36 @@ prompt() {
 }
 
 schedule_summary() {
-  printf '  Первый старт    %s\n  Часовой пояс    %s\n  Период          24 ч + %s мин.\n' "$time" "$zone" "$shift_min"
+  local i
+  printf '  %s  ·  24 ч + %s мин.\n' "$zone" "$shift_min"
   for i in 0 1 2; do
-    TZ="$zone" date -d "@$((anchor+i*(86400+60*shift_min)))" '+    → %d.%m.%Y  %H:%M %Z'
+    printf '  %s%02d%s  ' "$second" "$((i+1))" "$reset"
+    TZ="$zone" date -d "@$((anchor+i*(86400+60*shift_min)))" '+%d.%m.%Y  %H:%M %Z'
   done
 }
 
-case "$#:$*" in
-  0:) ;;
-  1:--help|1:-h) echo 'sudo bash install.sh — установка или изменение расписания H1Reward'; exit 0 ;;
-  *) exit 2 ;;
+case "${1:-}" in
+  --preview)
+    [[ $# == 1 ]] || fail 'Используйте --preview отдельно.'
+    banner 'ПРЕДПРОСМОТР'
+    printf '\n  Пример установки. Изменения не вносятся.\n'
+    time=06:00 zone=Europe/Moscow shift_min=10
+    printf '\n  %s  ·  %s  ·  24 ч + %s мин.\n' "$time" "$zone" "$shift_min"
+    printf '  06:00  →  06:10  →  06:20\n'
+    for ((step=1; step<=${#phases[@]}; step++)); do stage "$step"; done
+    next_steps
+    exit 0 ;;
+  --help|-h)
+    printf '%s\n' 'H1Reward  /  Ежедневный бонус H1Cloud' '  sudo bash install.sh' '  Время первого запуска и сдвиг задаются при установке.' \
+      '  bash install.sh --preview    Пример без установки и без root' \
+      '  INSTALL_VERBOSE=1            Полный вывод установки пакетов' \
+      '  NO_COLOR=1                   Отключить цвет'
+    exit 0 ;;
 esac
 
-[[ $EUID == 0 ]] || fail 'Запусти установщик через sudo bash install.sh.'
+[[ $# == 0 ]] || fail 'Неизвестный параметр. См. bash install.sh --help.'
+
+[[ $EUID == 0 ]] || fail 'Запустите установщик через sudo bash install.sh.'
 [[ -f /etc/os-release && -d /run/systemd/system ]] ||
   fail 'Требуется Ubuntu с работающим systemd.'
 # shellcheck source=/etc/os-release
@@ -122,7 +197,9 @@ default_zone="$(saved_setting H1_TIME_ZONE Europe/Moscow)"
 valid_zone "$default_zone" || default_zone=Europe/Moscow
 default_shift="$(saved_setting H1_SHIFT 10)"
 
-banner
+mode='УСТАНОВКА'
+[[ ! -f $unit_path ]] || mode='ОБНОВЛЕНИЕ'
+banner "$mode"
 section 'Настройка расписания'
 printf '  Enter оставляет значение в квадратных скобках.\n\n'
 while true; do
@@ -132,7 +209,7 @@ while true; do
     minute="${BASH_REMATCH[2]}"
     break
   fi
-  printf '    Введи время от 00:00 до 23:59.\n' >&2
+  printf '    Введите время от 00:00 до 23:59.\n' >&2
 done
 
 while true; do
@@ -140,26 +217,26 @@ while true; do
   if valid_zone "$zone"; then
     break
   fi
-  printf '    Часовой пояс не найден. Примеры: Europe/Moscow, Etc/UTC.\n' >&2
+  printf '    Часовой пояс не найден. Попробуйте Europe/Moscow или Etc/UTC.\n' >&2
 done
 
 while true; do
   shift_min="$(prompt 'Сдвиг после каждых 24 часов (мин.)' "$default_shift")" || exit 1
   if [[ $shift_min =~ ^(0|[1-9][0-9]{0,3})$ ]] && (( shift_min < 1440 )); then break; fi
-  printf '    Введи целое число от 0 до 1439.\n' >&2
+  printf '    Введите целое число от 0 до 1439.\n' >&2
 done
 
 anchor="$(saved_setting H1_ANCHOR 0)"
 now=$(date +%s)
 if [[ ! $anchor =~ ^[1-9][0-9]*$ || $time != "$default_time" || $zone != "$default_zone" || $shift_min != "$default_shift" ]]; then
   anchor=$(TZ="$zone" date -d "today $time" +%s) || fail 'Недопустимое местное время.'
-  if (( anchor < now )); then anchor=$(TZ="$zone" date -d "tomorrow $time" +%s); fi
+  if (( anchor + 60 <= now )); then anchor=$(TZ="$zone" date -d "tomorrow $time" +%s); fi
 else
   period=$((86400+60*shift_min))
   if (( anchor < now )); then anchor=$((anchor+(now-anchor)/period*period)); fi
   if (( now-anchor >= 7200 )); then anchor=$((anchor+period)); fi
 fi
-section 'Расписание · три ближайших запуска'
+section 'Расписание · три плановых запуска'
 schedule_summary
 if [[ -f "$unit_path" ]]; then
   printf '\n  Служба перезапустится с текущим профилем браузера.\n'
@@ -175,10 +252,10 @@ exec 9>/run/h1reward-install.lock
 flock -n 9 || fail 'Другой экземпляр установщика уже запущен.'
 
 # Keep package prompts from interrupting an SSH install or restarting sshd.
-stage 1 'Установка системных пакетов'
+stage 1
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
-apt-get update || fail 'Не удалось обновить список пакетов Ubuntu.'
-apt-get install -y util-linux ca-certificates curl xz-utils tzdata xvfb xauth x11vnc novnc websockify ||
+task 'Обновление списка пакетов' apt-get update || fail 'Не удалось обновить список пакетов Ubuntu.'
+task 'Установка системных зависимостей' apt-get install -y util-linux ca-certificates curl xz-utils tzdata xvfb xauth x11vnc novnc websockify ||
   fail 'Не удалось установить системные пакеты. Подробности выше.'
 done_message 'Системные пакеты готовы.'
 
@@ -193,16 +270,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
-stage 2 'Подготовка Node.js 22'
+stage 2
 node="$node_dir/bin/node"
 if [[ ! -x $node || $("$node" --version) != v22.* ]]; then
+  printf '         ›  Загрузка Node.js и проверка контрольной суммы\n'
   node_url=https://nodejs.org/dist/latest-v22.x
-  curl -fsSLo "$downloads/SHASUMS256.txt" "$node_url/SHASUMS256.txt"
+  curl --retry 3 -fsSLo "$downloads/SHASUMS256.txt" "$node_url/SHASUMS256.txt"
   archive="$(awk -v arch="$node_arch" '
     $2 ~ ("^node-v22[.][0-9]+[.][0-9]+-linux-" arch "[.]tar[.]xz$") { print $2; exit }
   ' "$downloads/SHASUMS256.txt")"
   [[ -n $archive ]] || fail 'Не удалось найти архив Node.js 22.'
-  curl -fsSLo "$downloads/$archive" "$node_url/$archive"
+  curl --retry 3 -fsSLo "$downloads/$archive" "$node_url/$archive"
   (
     cd -- "$downloads"
     awk -v file="$archive" '$2 == file' SHASUMS256.txt | sha256sum -c -
@@ -221,7 +299,7 @@ fi
 install -d -m 0700 -o "$service" -g "$(id -gn "$service")" "$data_dir"
 done_message "Node.js $("$node" --version) готов."
 
-stage 3 'Установка приложения и Chromium'
+stage 3
 install -d -m 0755 "$app_dir/releases"
 release="$(mktemp -d "$app_dir/releases/release.XXXXXXXX")"
 chmod 0755 "$release"
@@ -229,11 +307,11 @@ for file in "${app_files[@]}"; do
   install -m 0644 "$source_dir/$file" "$release/$file"
 done
 (
-  cd -- "$release" && npm ci --ignore-scripts --no-audit --no-fund
+  cd -- "$release" && task 'Зависимости приложения' npm ci --ignore-scripts --no-audit --no-fund
 ) || fail 'Не удалось установить зависимости приложения.'
 playwright_cli="$release/node_modules/playwright/cli.js"
-"$node" "$playwright_cli" install-deps chromium || fail 'Не удалось установить пакеты для Chromium.'
-runuser -u "$service" -- env HOME="$data_dir" "$node" "$playwright_cli" install --no-shell chromium ||
+task 'Системные библиотеки Chromium' "$node" "$playwright_cli" install-deps chromium || fail 'Не удалось установить пакеты для Chromium.'
+task 'Проверка и загрузка Chromium' runuser -u "$service" -- env HOME="$data_dir" "$node" "$playwright_cli" install --no-shell chromium ||
   fail 'Не удалось установить Chromium. Подробности выше.'
 done_message 'Приложение и Chromium готовы.'
 
@@ -268,8 +346,10 @@ UNIT
 touch "$data_dir/Xauthority"
 chown "$service" "$data_dir/Xauthority"
 chmod 600 "$data_dir/Xauthority"
-stage 4 'Запуск службы systemd'
+stage 4
 # Keep the old program and settings available if systemd cannot start the update.
+was_active=false
+if systemctl is-active --quiet "$service.service"; then was_active=true; fi
 previous_release="$(readlink "$app_dir/current" || true)"
 if [[ -f "$unit_path" ]]; then
   cp -- "$unit_path" "$downloads/previous.service"
@@ -304,7 +384,7 @@ if ! start_service; then
   if [[ -f "$downloads/previous.service" ]]; then
     install -m 0644 "$downloads/previous.service" "$unit_path"
     systemctl daemon-reload
-    systemctl start "$service.service" || true
+    if [[ $was_active == true ]]; then systemctl start "$service.service" || true; fi
   else
     systemctl disable "$service.service" || true
     rm -f -- "$unit_path"
@@ -313,16 +393,6 @@ if ! start_service; then
   fail "Не удалось запустить службу. Журнал: journalctl -u $service -n 30 --no-pager"
 fi
 
-section 'H1Reward запущен'
-printf '  %s[OK]%s Служба %s работает и включена в автозагрузку.\n\n' "$green" "$reset" "$service"
+printf '\n  %s✓%s  H1Reward  ·  служба %s запущена\n\n' "$green" "$reset" "$service"
 schedule_summary
-section 'Первый вход в H1Cloud'
-printf '  На своём компьютере открой PowerShell или терминал.\n  Замени SERVER_IP публичным IP своего VPS.\n'
-printf '\n  %sTigerVNC%s\n\n' "$bold" "$reset"
-printf '  ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:15910:127.0.0.1:15911 root@SERVER_IP bash %s/current/vnc-login.sh --tiger\n' "$app_dir"
-printf '\n  %sБраузер%s\n\n' "$bold" "$reset"
-printf '  ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:16081:127.0.0.1:6081 root@SERVER_IP bash %s/current/vnc-login.sh\n' "$app_dir"
-printf '\n  Задай временный пароль и дождись «Подключение готово».\n  Открой показанный адрес и оставь SSH открытым.\n'
-printf '\n  Для другого SSH-пользователя замени root и добавь sudo перед bash.\n'
-section 'Журнал службы'
-printf '  sudo journalctl -u %s -n 30 --no-pager\n\n' "$service"
+next_steps
