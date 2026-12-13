@@ -100,4 +100,9 @@ sudo bash install.sh
 
 Независимый проект. Интерфейс сайта и условия начисления могут измениться.
 
-[Участники](CONTRIBUTORS.md) · [Лицензия MIT](LICENSE)
+## Участники
+
+- [@wseinsshop-alt](https://github.com/wseinsshop-alt) — владелец проекта и автор идеи расписания с ежедневным сдвигом.
+- [Codex](https://openai.com/codex/) — разработка, тесты и документация.
+
+[Подробнее об участниках](CONTRIBUTORS.md) · [Лицензия MIT](LICENSE)
