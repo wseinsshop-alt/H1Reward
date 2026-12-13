@@ -64,3 +64,10 @@ for (const [label, html, body, clicks, closed] of [
   assert.equal(context.pages().length,0)
   await context.close()
 })
+
+test('only the rewards page, including its trailing slash, is eligible', () => {
+  const { isRewardsPage } = require('./index.cjs')
+  assert.ok(isRewardsPage(rewards + '/?from=account#bonus'))
+  assert.ok(!isRewardsPage('https://example.org/rewards'))
+  assert.ok(!isRewardsPage(rewards + '/other'))
+})

@@ -7,16 +7,22 @@ const { schedule } = require('./schedule.cjs')
 const rewards = 'https://my.h1cloud.pro/rewards'
 const now = () => Math.floor(Date.now() / 1000)
 
+function isRewardsPage(url) {
+  const { origin, pathname } = new URL(url)
+  return origin === 'https://my.h1cloud.pro' && pathname.replace(/\/$/, '') === '/rewards'
+}
+
 async function collect(page, reserve) {
   await page.goto(rewards, { waitUntil: 'domcontentloaded', timeout: 45000 })
   const card = page.locator('section[aria-label="Ежедневный бонус"]')
   await card.waitFor({ timeout: 15000 })
-  if (page.url().split(/[?#]/)[0] !== rewards) return 'login'
+  if (!isRewardsPage(page.url())) return 'login'
   if (await card.locator('a[href^="/balance"]').isVisible()) return 'locked'
   const spin = card.getByRole('button', { name: 'Крутить', exact: true })
   if (!await spin.isVisible() || !await spin.isEnabled()) return 'wait'
   await spin.click({ trial: true, timeout: 5000 })
   // Сохраняем попытку до клика на случай обрыва связи или перезапуска.
+  if (!isRewardsPage(page.url())) return 'login'
   reserve()
   const response = page.waitForResponse(r =>
     r.url() === 'https://my.h1cloud.pro/api/bonus/claim' &&
@@ -98,4 +104,4 @@ if (require.main === module) main().catch(err => {
   console.error('Ошибка службы', err.name, err.code || '', 'Проверьте профиль, Chromium и параметры systemd.')
   process.exit(1)
 })
-module.exports = { collect, attempt, rewards }
+module.exports = { collect, attempt, rewards, isRewardsPage }
