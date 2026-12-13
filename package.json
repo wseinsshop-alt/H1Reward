@@ -1,0 +1,14 @@
+{
+  "name": "h1reward",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Scheduled H1Cloud daily rewards",
+  "license": "MIT",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "playwright": "1.65.1"
+  }
+}

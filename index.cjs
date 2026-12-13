@@ -1,0 +1,101 @@
+'use strict'
+const fs = require('node:fs')
+const { execFileSync } = require('node:child_process')
+const { setTimeout: sleep } = require('node:timers/promises')
+const { chromium } = require('playwright')
+const { schedule } = require('./schedule.cjs')
+const rewards = 'https://my.h1cloud.pro/rewards'
+const now = () => Math.floor(Date.now() / 1000)
+
+async function collect(page, reserve) {
+  await page.goto(rewards, { waitUntil: 'domcontentloaded', timeout: 45000 })
+  const card = page.locator('section[aria-label="Ежедневный бонус"]')
+  await card.waitFor({ timeout: 15000 })
+  if (page.url().split(/[?#]/)[0] !== rewards) return 'login'
+  if (await card.locator('a[href^="/balance"]').isVisible()) return 'locked'
+  const spin = card.getByRole('button', { name: 'Крутить', exact: true })
+  if (!await spin.isVisible() || !await spin.isEnabled()) return 'wait'
+  await spin.click({ trial: true, timeout: 5000 })
+  // Сохраняем попытку до клика на случай обрыва связи или перезапуска.
+  reserve()
+  const response = page.waitForResponse(r =>
+    r.url() === 'https://my.h1cloud.pro/api/bonus/claim' &&
+    r.request().method() === 'POST', { timeout: 20000 }).catch(() => null)
+  await spin.click({ timeout: 5000 })
+  const result = await response
+  if (result?.ok()) {
+    const data = await result.json().catch(() => null)
+    if (data?.claimed === false) return 'wait'
+    if (data?.claimed === true) return 'success'
+  }
+  return await card.getByText(/зачислено на баланс/i).waitFor({ timeout: 7000 })
+    .then(() => 'success', () => 'unknown')
+}
+
+const messages = {
+  success: 'Зачисление подтверждено.',
+  locked: 'H1Cloud требует пополнения или оплаты. Действий нет.',
+  wait: 'Бонус пока недоступен.',
+  login: 'Проверьте вход в H1Cloud и доступность страницы.',
+  unknown: 'Результат клика неизвестен. Повтор в этом цикле отключён.'
+}
+function save(state) {
+  fs.writeFileSync('state.json.tmp', JSON.stringify(state), { mode: 0o600 })
+  fs.renameSync('state.json.tmp', 'state.json')
+}
+
+async function attempt(context, slot, persist = save) {
+  let page, reserved = false
+  let status
+  try {
+    page = await context.newPage()
+    status = await collect(page, () => {
+      persist({ closed: slot })
+      reserved = true
+    })
+  } catch {
+    status = reserved ? 'unknown' : 'login'
+  } finally {
+    await page?.close().catch(() => {})
+  }
+  console.log(messages[status])
+  const state = ['wait', 'login'].includes(status)
+    ? { slot, retry: now() + 600 } : { closed: slot }
+  persist(state)
+  return state
+}
+
+async function main() {
+  const { H1_ANCHOR, H1_SHIFT, H1_TIME_ZONE } = process.env
+  const plan = schedule(Number(H1_ANCHOR), Number(H1_SHIFT))
+  const format = new Intl.DateTimeFormat('ru-RU', {
+    timeZone: H1_TIME_ZONE, dateStyle: 'medium', timeStyle: 'long'
+  })
+  let state = fs.existsSync('state.json') ? JSON.parse(fs.readFileSync('state.json','utf8')) : {}
+  const context = await chromium.launchPersistentContext('browser-profile', {
+    headless: false, viewport: null, args: ['--start-maximized'], locale: 'ru-RU',
+    timezoneId: H1_TIME_ZONE
+  })
+  context.on('close', () => process.exit(1))
+  process.once('SIGTERM', () => context.close())
+  const login = context.pages()[0] || await context.newPage()
+  await login.goto(rewards, { waitUntil: 'domcontentloaded', timeout: 30000 })
+    .catch(() => console.warn('Страница не загрузилась. Проверьте сеть и обновите вкладку.'))
+  execFileSync('systemd-notify', ['--ready'])
+  let announced
+  for (;;) {
+    const { slot, next } = plan(now(), state)
+    if (slot) {
+      state = await attempt(context, slot)
+      continue
+    }
+    if (announced !== next) console.log('Следующая проверка', format.format(next * 1000))
+    announced = next
+    await sleep(Math.max(1000, Math.min(30000, next * 1000 - Date.now())))
+  }
+}
+if (require.main === module) main().catch(err => {
+  console.error('Ошибка службы', err.name, err.code || '', 'Проверьте профиль, Chromium и параметры systemd.')
+  process.exit(1)
+})
+module.exports = { collect, attempt, rewards }
