@@ -108,7 +108,7 @@ apt-get update && apt-get install -y git ca-certificates && git clone https://gi
 sudo apt-get update && sudo apt-get install -y git ca-certificates && git clone https://github.com/wseinsshop-alt/H1Reward.git && cd H1Reward && sudo bash install.sh
 ```
 
-Подтвердите параметры словом `да`. Установщик подготовит Node.js 22, Chromium, виртуальный экран и службу с автозапуском. Для H1Reward выделены собственные каталоги и порты, поэтому рядом можно запускать AutoReward.
+Подтвердите параметры словом `да`. Установщик подготовит Node.js 22, Chromium, виртуальный экран и службу с автозапуском.
 
 <a id="login"></a>
 ## 2. Вход в аккаунт
