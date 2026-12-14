@@ -414,6 +414,9 @@ switch_release() {
   rmdir -- "$link_dir"
 }
 
+first_slot=false
+[[ -f $app_dir/current/slot.cjs ]] || first_slot=true
+
 switch_release "$release"
 keep_release=true
 start_service() {
@@ -446,4 +449,12 @@ fi
 
 printf '\n  %s✓%s  H1Reward  ·  служба %s запущена\n\n' "$green" "$reset" "$service"
 schedule_summary
+if [[ $first_slot == true && -f /opt/rust404-promo/current/slot.cjs &&
+      -f /var/lib/rust404promo/browser-profile/Default/Preferences &&
+      ! -f /var/lib/rust404promo/login.enabled && ! -f /var/lib/rust404promo/eco.enabled &&
+      ! -e /run/systemd/system/rust404promo.service.d/90-test.conf ]] &&
+   ! pgrep -u rust404promo -x x11vnc >/dev/null 2>&1; then
+  systemctl try-restart rust404promo.service || printf 'Проверьте состояние службы rust404promo.\n' >&2
+fi
+
 next_steps
