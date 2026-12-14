@@ -2,7 +2,6 @@
 const fs = require('node:fs')
 const { execFileSync } = require('node:child_process')
 const { setTimeout: sleep } = require('node:timers/promises')
-const { chromium } = require('playwright')
 const { schedule } = require('./schedule.cjs')
 const rewards = 'https://my.h1cloud.pro/rewards'
 const now = () => Math.floor(Date.now() / 1000)
@@ -96,6 +95,17 @@ async function attempt(context, slot, persist = save) {
   return state
 }
 
+async function temporaryCheck(launch, plan, state, slot, check = attempt) {
+  const context = await launch()
+  try {
+    // Startup on a shared CPU can outlast the remaining window.
+    if (plan(now(), state).slot !== slot) return state
+    return await check(context, slot)
+  } finally {
+    await context.close()
+  }
+}
+
 async function main() {
   const { H1_ANCHOR, H1_SHIFT, H1_TIME_ZONE } = process.env
   const plan = schedule(Number(H1_ANCHOR), Number(H1_SHIFT))
@@ -103,30 +113,42 @@ async function main() {
     timeZone: H1_TIME_ZONE, dateStyle: 'medium', timeStyle: 'long'
   })
   let state = loadState(plan, now())
-  const context = await chromium.launchPersistentContext('browser-profile', {
-    headless: false, viewport: null, args: ['--start-maximized'], locale: 'ru-RU',
-    timezoneId: H1_TIME_ZONE
+  const eco = fs.existsSync('eco.enabled')
+  const launch = () => require('playwright').chromium.launchPersistentContext('browser-profile', {
+    headless: false, viewport: null,
+    args: ['--start-maximized', '--disk-cache-size=33554432'],
+    locale: 'ru-RU', timezoneId: H1_TIME_ZONE
   })
-  context.on('close', () => process.exit(1))
-  process.once('SIGTERM', () => context.close())
-  const login = context.pages()[0] || await context.newPage()
-  await login.goto(rewards, { waitUntil: 'domcontentloaded', timeout: 30000 })
-    .catch(() => console.warn('Страница не загрузилась. Проверьте сеть и обновите вкладку.'))
-  execFileSync('systemd-notify', ['--ready'])
+  let context
+  if (eco) {
+    console.log('Экономный режим. Chromium запускается только для проверки.')
+  } else {
+    context = await launch()
+    context.on('close', () => process.exit(1))
+    process.once('SIGTERM', () => context.close())
+    const login = context.pages()[0] || await context.newPage()
+    await login.goto(rewards, { waitUntil: 'domcontentloaded', timeout: 30000 })
+      .catch(() => console.warn('Страница не загрузилась. Проверьте сеть и обновите вкладку.'))
+  }
+  if (process.env.NOTIFY_SOCKET) execFileSync('systemd-notify', ['--ready'])
   let announced
   for (;;) {
     const { slot, next } = plan(now(), state)
     if (slot) {
-      state = await attempt(context, slot)
+      if (eco) {
+        state = await temporaryCheck(launch, plan, state, slot)
+      } else {
+        state = await attempt(context, slot)
+      }
       continue
     }
     if (announced !== next) console.log('Следующая проверка', format.format(next * 1000))
     announced = next
-    await sleep(Math.max(1000, Math.min(30000, next * 1000 - Date.now())))
+    await sleep(Math.max(1000, Math.min(300000, next * 1000 - Date.now())))
   }
 }
 if (require.main === module) main().catch(err => {
   console.error('Ошибка службы', err.name, err.code || '', 'Проверьте профиль, Chromium и параметры systemd.')
   process.exit(1)
 })
-module.exports = { loadState, collect, attempt, rewards, isRewardsPage }
+module.exports = { temporaryCheck, loadState, collect, attempt, rewards, isRewardsPage }

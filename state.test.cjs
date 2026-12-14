@@ -46,3 +46,15 @@ test('recovery between windows leaves the next cycle open', t => {
   const state = loadState(plan, anchor - 1, file)
   assert.equal(plan(anchor, state).slot, anchor)
 })
+
+test('temporary Chromium closes after success, errors or a missed window', async () => {
+  const { temporaryCheck } = require('./index.cjs')
+  let closes = 0
+  const launch = async () => ({ close: async () => { closes++ } })
+  const active = () => ({ slot: 1 })
+  const done = await temporaryCheck(launch, active, {}, 1, async (_, slot) => ({ closed: slot }))
+  assert.deepEqual(done, { closed: 1 })
+  assert.equal(await temporaryCheck(launch, () => ({}), done, 1, assert.fail), done)
+  await assert.rejects(temporaryCheck(launch, active, {}, 1, async () => { throw Error('offline') }), /offline/)
+  assert.equal(closes, 3)
+})
