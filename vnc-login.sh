@@ -31,15 +31,16 @@ fail() {
 }
 
 tiger=false
-manual=false
-mode='Браузер через SSH'
-case "$#:$*" in
-  0:) ;;
-  1:--manual) manual=true; mode='Ручной вход без управления браузером' ;;
-  1:--tiger) tiger=true; mode='TigerVNC через SSH' ;;
-  1:--help|1:-h) printf '%s\n' 'Использование: sudo bash vnc-login.sh [--tiger]'; exit 0 ;;
-  *) fail 'Использование: sudo bash vnc-login.sh [--tiger]' ;;
-esac
+mode='Ручной вход через SSH'
+usage='Использование: sudo bash vnc-login.sh [--manual] [--tiger]'
+for arg in "$@"; do
+  case "$arg" in
+    --manual) ;; # Kept for older instructions.
+    --tiger) tiger=true; mode='Ручной вход через TigerVNC' ;;
+    --help|-h) printf '%s\n' "$usage"; exit 0 ;;
+    *) fail "$usage" ;;
+  esac
+done
 
 section 'H1Reward · Вход в H1Cloud'
 printf '  %s\n' "$mode"
@@ -53,25 +54,8 @@ fi
 umask 077
 exec 9>/run/h1reward-login.lock
 flock -n 9 || fail 'Сеанс входа уже запущен.'
-if [[ $manual == true ]]; then
-  systemctl is-active --quiet h1reward || fail 'Сначала запустите службу.'
-  finish_manual() {
-    rm -f /run/h1reward-manual
-    systemctl restart h1reward
-  }
-  touch /run/h1reward-manual
-  trap finish_manual EXIT
-  systemctl restart h1reward
-fi
-if ! systemctl is-active --quiet "$service.service" || [[ ! -s $auth_file ]]; then
-  if [[ -f $data_dir/eco.enabled || ( -f /opt/rust404-promo/current/slot.cjs && ! -f $data_dir/login.enabled ) ]]; then
-    fail 'Для входа нужен графический режим. Отключите экономию и повторите вход.' \
-      "sudo touch $data_dir/login.enabled && sudo rm -f $data_dir/eco.enabled && sudo systemctl restart $service"
-  fi
-  fail 'Графический сеанс ещё не готов. Проверьте журнал.' \
-    "journalctl -u $service -n 30 --no-pager"
-fi
-
+systemctl is-active --quiet h1reward || fail 'Сначала запустите службу.'
+manual_started=false
 session_dir="$(mktemp -d)"
 vnc_pid=''
 web_pid=''
@@ -89,13 +73,11 @@ cleanup() {
       wait "$pid" 2>/dev/null || true
     fi
   done
-  rm -rf -- "$session_dir"
-  if [[ $manual == true ]]; then
-    finish_manual
-  elif [[ -n $vnc_pid && -f /opt/rust404-promo/current/slot.cjs &&
-        ! -f $data_dir/login.enabled && ! -e /run/systemd/system/$service.service.d/90-test.conf ]]; then
-    systemctl try-restart "$service.service" || true
+  if [[ $manual_started == true ]]; then
+    rm -f /run/h1reward-manual
+    systemctl restart h1reward || printf '%s\n' 'Проверьте журнал h1reward.' >&2
   fi
+  rm -rf -- "$session_dir"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -116,6 +98,12 @@ runuser -u "$service" -- x11vnc -storepasswd "$password_file" || fail 'Врем�
 
 section '2/3 · Запуск подключения'
 printf '  %s\n' 'Дождитесь сообщения «Подключение готово».'
+# Only pause the scheduler once the temporary password is ready.
+manual_started=true
+printf '%s\n' "$$" > /run/h1reward-manual
+chmod 0644 /run/h1reward-manual
+systemctl restart h1reward || fail 'Не удалось запустить Chromium. Проверьте journalctl -u h1reward.'
+[[ -s $auth_file ]] || fail 'Xvfb не подготовил экран. Проверьте journalctl -u h1reward.'
 runuser -u "$service" -- x11vnc -norc -display :109 -auth "$auth_file" \
   -localhost -listen 127.0.0.1 -no6 -rfbport "$vnc_port" -rfbauth "$password_file" \
   -forever -noshm >"$vnc_log" 2>&1 9>&- &

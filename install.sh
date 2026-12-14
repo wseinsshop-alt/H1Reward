@@ -294,7 +294,7 @@ flock -n 9 || fail 'Другой экземпляр установщика уж�
 stage 1
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
 task 'Обновление списка пакетов' apt-get update || fail 'Не удалось обновить список пакетов Ubuntu.'
-task 'Установка системных зависимостей' apt-get install -y util-linux ca-certificates curl xz-utils tzdata xvfb xauth x11vnc novnc websockify ||
+task 'Установка системных зависимостей' apt-get install -y util-linux ca-certificates curl xz-utils tzdata xvfb xauth x11-utils x11vnc novnc websockify ||
   fail 'Не удалось установить системные пакеты. Подробности выше.'
 done_message 'Системные пакеты готовы.'
 
