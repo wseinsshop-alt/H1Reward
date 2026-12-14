@@ -2,6 +2,7 @@ node_modules/
 browser-profile/
 state.json
 state.json.tmp
+state.json.corrupt-*
 Xauthority
 .env
 *.log

@@ -46,9 +46,33 @@ const messages = {
   login: 'Проверьте вход в H1Cloud и доступность страницы.',
   unknown: 'Результат клика неизвестен. Повтор в этом цикле отключён.'
 }
-function save(state) {
-  fs.writeFileSync('state.json.tmp', JSON.stringify(state), { mode: 0o600 })
-  fs.renameSync('state.json.tmp', 'state.json')
+function save(state, file = 'state.json') {
+  fs.writeFileSync(file + '.tmp', JSON.stringify(state), { mode: 0o600, flush: true })
+  fs.renameSync(file + '.tmp', file)
+}
+
+function loadState(plan, timestamp, file = 'state.json') {
+  let state
+  try {
+    state = JSON.parse(fs.readFileSync(file, 'utf8'))
+  } catch (error) {
+    if (error.code === 'ENOENT') return {}
+    if (!(error instanceof SyntaxError)) throw error
+  }
+  const validTime = n => Number.isSafeInteger(n) && n > 0
+  if (state && typeof state === 'object') {
+    const count = Object.keys(state).length
+    if (count === 1 && validTime(state.closed)) return state
+    if (count === 2 && validTime(state.slot) && validTime(state.retry) && state.retry >= state.slot) return state
+  }
+  const backup = file + '.corrupt-' + Date.now()
+  fs.copyFileSync(file, backup, fs.constants.COPYFILE_EXCL)
+  const { slot } = plan(timestamp)
+  const safe = { closed: slot ?? timestamp }
+  save(safe, file)
+  console.warn('Повреждённое состояние сохранено в', backup,
+    slot ? 'Текущий цикл пропущен.' : 'Ожидание следующего цикла.')
+  return safe
 }
 
 async function attempt(context, slot, persist = save) {
@@ -78,7 +102,7 @@ async function main() {
   const format = new Intl.DateTimeFormat('ru-RU', {
     timeZone: H1_TIME_ZONE, dateStyle: 'medium', timeStyle: 'long'
   })
-  let state = fs.existsSync('state.json') ? JSON.parse(fs.readFileSync('state.json','utf8')) : {}
+  let state = loadState(plan, now())
   const context = await chromium.launchPersistentContext('browser-profile', {
     headless: false, viewport: null, args: ['--start-maximized'], locale: 'ru-RU',
     timezoneId: H1_TIME_ZONE
@@ -105,4 +129,4 @@ if (require.main === module) main().catch(err => {
   console.error('Ошибка службы', err.name, err.code || '', 'Проверьте профиль, Chromium и параметры systemd.')
   process.exit(1)
 })
-module.exports = { collect, attempt, rewards, isRewardsPage }
+module.exports = { loadState, collect, attempt, rewards, isRewardsPage }
