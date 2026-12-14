@@ -104,21 +104,24 @@ printf '%s\n' "$$" > /run/h1reward-manual
 chmod 0644 /run/h1reward-manual
 systemctl restart h1reward || fail 'Не удалось запустить Chromium. Проверьте journalctl -u h1reward.'
 [[ -s $auth_file ]] || fail 'Xvfb не подготовил экран. Проверьте journalctl -u h1reward.'
-runuser -u "$service" -- x11vnc -norc -display :109 -auth "$auth_file" \
-  -localhost -listen 127.0.0.1 -no6 -rfbport "$vnc_port" -rfbauth "$password_file" \
-  -forever -noshm >"$vnc_log" 2>&1 9>&- &
-vnc_pid=$!
-pids=("$vnc_pid")
-logs=("$vnc_log")
+start_vnc() {
+  runuser -u "$service" -- x11vnc -norc -display :109 -auth "$auth_file" \
+    -localhost -listen 127.0.0.1 -no6 -rfbport "$vnc_port" -rfbauth "$password_file" \
+    -forever -noshm >"$vnc_log" 2>&1 9>&- &
+  vnc_pid=$!
+  pids=("$vnc_pid")
+  if [[ -n $web_pid ]]; then pids+=("$web_pid"); fi
+}
 
+logs=("$vnc_log")
 if [[ $tiger == false ]]; then
   runuser -u "$service" -- websockify --web="$web_root" \
     "127.0.0.1:$web_port" "127.0.0.1:$vnc_port" >"$web_log" 2>&1 9>&- &
   web_pid=$!
-  pids+=("$web_pid")
   logs+=("$web_log")
 fi
 
+start_vnc
 ready=false
 for ((i = 0; i < 50; i++)); do
   for pid in "${pids[@]}"; do
@@ -149,6 +152,33 @@ printf '\n  %s\n' 'Для подключения используйте врем
   'После входа в H1Cloud закройте просмотр и нажмите здесь Ctrl+C.'
 printf '\n'
 
-wait -n "${pids[@]}" || true
+# x11vnc exits on a broken X connection. Keep SSH and the loopback proxy
+# alive while systemd recreates the display. Never reuse an old X cookie.
+for retry in 1 2 3; do
+  wait -n "${pids[@]}" || true
+  if [[ -n $web_pid ]] && ! kill -0 "$web_pid" 2>/dev/null; then break; fi
+  if (( retry == 3 )) || ! grep -qi 'XIO error' "$vnc_log"; then break; fi
+  echo 'Пропала связь с экраном. Восстанавливаю подключение…'
+  restored=false
+  for ((i=0; i<45; i++)); do
+    if systemctl is-active --quiet h1reward &&
+       timeout 2 runuser -u "$service" -- env DISPLAY=:109 XAUTHORITY="$auth_file" \
+         xwininfo -root >/dev/null 2>&1; then
+      start_vnc
+      for ((step=0; step<50; step++)); do
+        kill -0 "$vnc_pid" 2>/dev/null || break
+        if grep -Fqx "PORT=$vnc_port" "$vnc_log"; then
+          restored=true
+          break
+        fi
+        sleep 0.1
+      done
+      break
+    fi
+    sleep 1
+  done
+  if [[ $restored != true ]]; then break; fi
+  echo 'Экран восстановлен. Подключитесь по тому же адресу с тем же временным паролем.'
+done
 tail -n 8 "${logs[@]}" >&2
-fail 'Сеанс входа завершился. Чтобы подключиться снова, повторите команду SSH.'
+fail 'Сеанс прерван. Для диагностики на VPS выполните sudo journalctl -u h1reward -n 60 --no-pager.'

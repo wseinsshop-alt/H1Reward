@@ -205,7 +205,7 @@ case "$(uname -m)" in
   *) fail 'Поддерживаются процессоры x86_64 и aarch64.' ;;
 esac
 
-app_files=(slot.cjs index.cjs schedule.cjs package.json package-lock.json vnc-login.sh start.sh)
+app_files=(manual-display.sh slot.cjs index.cjs schedule.cjs package.json package-lock.json vnc-login.sh start.sh)
 for file in "${app_files[@]}"; do
   [[ -f "$source_dir/$file" ]] || fail "В каталоге проекта нет $file."
 done
