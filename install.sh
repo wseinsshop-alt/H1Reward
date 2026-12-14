@@ -19,40 +19,72 @@ if [[ -t 1 && -t 2 && ${TERM:-dumb} != dumb && ! -v NO_COLOR ]]; then
 fi
 
 phases=(
-  'Пакеты Ubuntu и доступ к экрану'
-  'Node.js 22'
-  'Браузер и приложение'
-  'Запуск по расписанию'
+  'Подготовка VPS'
+  'Установка Node.js'
+  'Установка браузера'
+  'Запуск службы'
+)
+hints=(
+  'Пакеты и виртуальный экран'
+  'Версия 22 и npm'
+  'Playwright и Chromium'
+  'Расписание и systemd'
 )
 
+# Keep the installer self-contained for downloads and SSH sessions.
+ui_width=${COLUMNS:-}
+if [[ -z $ui_width && -t 1 ]] && ui_size=$(stty size 2>/dev/null <&1); then
+  ui_width=${ui_size##* }
+fi
+if [[ $ui_width =~ ^[0-9]{1,4}$ ]] && (( 10#$ui_width > 0 )); then
+  ui_width=$((10#$ui_width))
+else
+  ui_width=80
+fi
+
 banner() {
-  local width=${COLUMNS:-} size
-  if [[ -z $width && -t 0 ]] && size=$(stty size 2>/dev/null); then width=${size##* }; fi
-  width=${width:-80}
   printf '\n'
-  if [[ $width =~ ^[0-9]{1,3}$ ]] && (( 10#$width >= 42 )); then
+  if (( ui_width >= 60 )); then
     printf '  %s%s %s%s%s\n' "$accent" '█  █ ▄█ ' "$second" '█▀▀▄ █▀▀▀ █   █ ▄▀▀▄ █▀▀▄ █▀▀▄' "$reset"
     printf '  %s%s %s%s%s\n' "$accent" '█▀▀█  █ ' "$second" '█▄▄▀ █▀▀  █ █ █ █▄▄█ █▄▄▀ █  █' "$reset"
     printf '  %s%s %s%s%s\n' "$accent" '█  █ ▄█▄' "$second" '█ ▀▄ █▄▄▄ ▀▄▀▄▀ █  █ █ ▀▄ █▄▄▀' "$reset"
-    printf '\n'
+    printf '  %s%s%s   /   %s\n' "$bold" 'H1Reward' "$reset" 'Бонус H1Cloud'
+    printf '  %s%s%s   ·   %s\n' "$second" "$1" "$reset" 'Ubuntu 22.04 / 24.04  ·  Node.js 22'
+  else
+    printf '  %s%s%s' "$accent" 'H1Reward' "$reset"
+    if (( ui_width < 32 )); then printf '\n  '; else printf '  ·  '; fi
+    printf '%s%s%s\n' "$second" "$1" "$reset"
   fi
-  printf '  %sH1Reward%s  /  Ежедневный бонус H1Cloud\n' "$bold" "$reset"
-  printf '  %s%s%s  ·  Ubuntu 22.04 или 24.04  /  Chromium\n' "$second" "$1" "$reset"
 }
 
 section() {
-  printf '\n  %s◆%s  %s%s%s\n\n' "$accent" "$reset" "$bold" "$1" "$reset"
+  printf '\n  %s◆%s  %s%s%s\n' "$accent" "$reset" "$bold" "$1" "$reset"
+}
+
+# The preview is a plan. The progress bar is for the running installer only.
+preview_plan() {
+  local LC_ALL=C.UTF-8 i total=${#phases[@]}
+  section 'План установки'
+  for ((i=0; i<total; i++)); do
+    printf '  %s%02d/%02d%s  %s' "$accent" "$((i+1))" "$total" "$reset" "${phases[i]}"
+    if (( ui_width >= 60 )); then
+      printf '%*s%s│%s  %s' "$((22-${#phases[i]}))" '' "$second" "$reset" "${hints[i]}"
+    fi
+    printf '\n'
+  done
 }
 
 stage() {
-  local i total=${#phases[@]}
-  printf '\n  %s' "$accent"
-  for ((i=1; i<=total; i++)); do
-    if (( i < $1 )); then printf '━'
-    elif (( i == $1 )); then printf '●'
-    else printf '·'; fi
-  done
-  printf '%s  %02d/%02d  %s%s%s\n' "$reset" "$1" "$total" "$bold" "${phases[$1-1]}" "$reset"
+  local LC_ALL=C.UTF-8 i total=${#phases[@]}
+  printf '\n  %s%02d/%02d%s  %s%s%s' "$accent" "$1" "$total" "$reset" "$bold" "${phases[$1-1]}" "$reset"
+  if (( ui_width >= 48 )); then
+    printf '%*s%s' "$((22-${#phases[$1-1]}))" '' "$second"
+    for ((i=1; i<=total; i++)); do
+      if (( i <= $1 )); then printf '━━'; else printf '┄┄'; fi
+    done
+    printf '%s' "$reset"
+  fi
+  printf '\n'
 }
 
 fail() {
@@ -64,7 +96,7 @@ fail() {
 task() {
   local label=$1 log code started=$SECONDS
   shift
-  printf '         %s›%s  %s\n' "$second" "$reset" "$label"
+  printf '    %s›%s  %s\n' "$second" "$reset" "$label"
   if [[ ${INSTALL_VERBOSE:-0} == 1 ]]; then
     "$@"
     return
@@ -73,7 +105,7 @@ task() {
   if "$@" >"$log" 2>&1; then
     rm -f -- "$log"
     if (( SECONDS - started >= 5 )); then
-      printf '         %s✓%s  %s с\n' "$green" "$reset" "$((SECONDS-started))"
+      printf '    %s✓%s  %s с\n' "$green" "$reset" "$((SECONDS-started))"
     fi
   else
     code=$?
@@ -86,20 +118,25 @@ task() {
 
 commands() {
   section 'Управление на VPS'
-  printf '  Статус    sudo systemctl status h1reward --no-pager\n'
-  printf '  Журнал    sudo journalctl -u h1reward -n 30 -f\n\n'
+  printf '  %s\n' 'sudo systemctl status h1reward --no-pager' \
+    'sudo journalctl -u h1reward -n 30 -f'
+  printf '\n'
 }
 
 next_steps() {
   section 'Вход через H1Cloud'
-  printf '  В терминале компьютера замените SERVER_IP адресом VPS.\n'
-  printf '  Для другого пользователя замените root и добавьте sudo перед bash.\n'
-  printf '\n  %sБраузер%s  ·  команда для компьютера\n\n' "$second" "$reset"
+  printf '  SERVER_IP — адрес VPS.\n'
+  if (( ui_width >= 68 )); then
+    printf '  Для входа без root замените логин и добавьте sudo перед bash.\n'
+  else
+    printf '  Для входа без root укажите\n  свой логин и добавьте sudo\n  перед bash.\n'
+  fi
+  printf '\n  %sБраузер%s  ·  на компьютере\n\n' "$second" "$reset"
   printf '  ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:16081:127.0.0.1:6081 root@SERVER_IP bash %s/current/vnc-login.sh\n' "$app_dir"
-  printf '\n  Задайте временный пароль и откройте ссылку из терминала.\n'
-  printf '  Войдите в H1Cloud и откройте раздел «Бонусы и друзья».\n'
-  printf '  Закройте просмотр и нажмите Ctrl+C в терминале подключения.\n'
-  printf '\n  %sTigerVNC%s  ·  другой способ входа\n\n' "$second" "$reset"
+  printf '\n  Задайте временный пароль.\n  Перейдите по ссылке.\n'
+  printf '  Войдите в H1Cloud.\n  Вкладка «Бонусы и друзья».\n'
+  printf '  Закройте просмотр.\n  В терминале — Ctrl+C.\n'
+  printf '\n  %sTigerVNC%s  ·  запасной вход\n\n' "$second" "$reset"
   printf '  ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:15910:127.0.0.1:15911 root@SERVER_IP bash %s/current/vnc-login.sh --tiger\n' "$app_dir"
   commands
 }
@@ -110,7 +147,9 @@ done_message() {
 
 prompt() {
   local answer
-  printf '  %s  %s[%s]%s  ›  ' "$1" "$second" "$2" "$reset" >&2
+  printf '  %s' "$1" >&2
+  if (( ui_width < 60 )); then printf '\n' >&2; fi
+  printf '  %s[%s]%s  ›  ' "$second" "$2" "$reset" >&2
   IFS= read -r answer || fail 'Ввод прерван.'
   answer="${answer%$'\r'}"
   answer="${answer:-$2}"
@@ -133,11 +172,11 @@ case "${1:-}" in
   --preview)
     [[ $# == 1 ]] || fail 'Используйте --preview отдельно.'
     banner 'ПРЕДПРОСМОТР'
-    printf '\n  Пример установки. Изменения не вносятся.\n'
+    printf '  Без изменений на сервере.\n'
     time=06:00 zone=Europe/Moscow shift_min=10
-    printf '\n  %s  ·  %s  ·  24 ч + %s мин.\n' "$time" "$zone" "$shift_min"
+    printf '\n  %s  ·  %s\n  24 ч + %s мин.\n' "$time" "$zone" "$shift_min"
     printf '  06:00  →  06:10  →  06:20\n'
-    for ((step=1; step<=${#phases[@]}; step++)); do stage "$step"; done
+    preview_plan
     next_steps
     exit 0 ;;
   --help|-h)
