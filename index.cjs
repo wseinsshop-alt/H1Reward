@@ -108,7 +108,7 @@ async function temporaryCheck(launch, plan, state, slot, check = attempt) {
 
 // The full Chromium build supports both interactive and headless sessions.
 function browserOptions(eco, timezoneId) {
-  const args = ['--disk-cache-size=33554432']
+  const args = ['--disk-cache-size=8388608']
   if (!eco) args.push('--start-maximized')
   return {
     headless: eco, channel: 'chromium', args, locale: 'ru-RU', timezoneId,
@@ -145,7 +145,8 @@ async function main() {
     const { slot, next } = plan(now(), state)
     if (slot) {
       if (eco) {
-        state = await temporaryCheck(launch, plan, state, slot)
+        state = await require('./slot.cjs')(() =>
+          plan(now(), state).slot === slot ? temporaryCheck(launch, plan, state, slot) : state)
       } else {
         state = await attempt(context, slot)
       }
