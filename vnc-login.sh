@@ -31,9 +31,11 @@ fail() {
 }
 
 tiger=false
+manual=false
 mode='Браузер через SSH'
 case "$#:$*" in
   0:) ;;
+  1:--manual) manual=true; mode='Ручной вход без управления браузером' ;;
   1:--tiger) tiger=true; mode='TigerVNC через SSH' ;;
   1:--help|1:-h) printf '%s\n' 'Использование: sudo bash vnc-login.sh [--tiger]'; exit 0 ;;
   *) fail 'Использование: sudo bash vnc-login.sh [--tiger]' ;;
@@ -48,6 +50,19 @@ if [[ $tiger == false ]] && { ! command -v websockify >/dev/null || [[ ! -r $web
   fail 'Сначала обновите H1Reward и запустите install.sh, чтобы установить noVNC.'
 fi
 
+umask 077
+exec 9>/run/h1reward-login.lock
+flock -n 9 || fail 'Сеанс входа уже запущен.'
+if [[ $manual == true ]]; then
+  systemctl is-active --quiet h1reward || fail 'Сначала запустите службу.'
+  finish_manual() {
+    rm -f /run/h1reward-manual
+    systemctl restart h1reward
+  }
+  touch /run/h1reward-manual
+  trap finish_manual EXIT
+  systemctl restart h1reward
+fi
 if ! systemctl is-active --quiet "$service.service" || [[ ! -s $auth_file ]]; then
   if [[ -f $data_dir/eco.enabled || ( -f /opt/rust404-promo/current/slot.cjs && ! -f $data_dir/login.enabled ) ]]; then
     fail 'Для входа нужен графический режим. Отключите экономию и повторите вход.' \
@@ -56,10 +71,6 @@ if ! systemctl is-active --quiet "$service.service" || [[ ! -s $auth_file ]]; th
   fail 'Графический сеанс ещё не готов. Проверьте журнал.' \
     "journalctl -u $service -n 30 --no-pager"
 fi
-
-umask 077
-exec 9>/run/h1reward-login.lock
-flock -n 9 || fail 'Сеанс входа уже запущен. Закройте предыдущий сеанс в SSH через Ctrl+C.'
 
 session_dir="$(mktemp -d)"
 vnc_pid=''
@@ -79,7 +90,9 @@ cleanup() {
     fi
   done
   rm -rf -- "$session_dir"
-  if [[ -n $vnc_pid && -f /opt/rust404-promo/current/slot.cjs &&
+  if [[ $manual == true ]]; then
+    finish_manual
+  elif [[ -n $vnc_pid && -f /opt/rust404-promo/current/slot.cjs &&
         ! -f $data_dir/login.enabled && ! -e /run/systemd/system/$service.service.d/90-test.conf ]]; then
     systemctl try-restart "$service.service" || true
   fi
