@@ -106,6 +106,16 @@ async function temporaryCheck(launch, plan, state, slot, check = attempt) {
   }
 }
 
+// The full Chromium build supports both interactive and headless sessions.
+function browserOptions(eco, timezoneId) {
+  const args = ['--disk-cache-size=33554432']
+  if (!eco) args.push('--start-maximized')
+  return {
+    headless: eco, channel: 'chromium', args, locale: 'ru-RU', timezoneId,
+    viewport: eco ? { width: 1280, height: 900 } : null
+  }
+}
+
 async function main() {
   const { H1_ANCHOR, H1_SHIFT, H1_TIME_ZONE } = process.env
   const plan = schedule(Number(H1_ANCHOR), Number(H1_SHIFT))
@@ -113,12 +123,11 @@ async function main() {
     timeZone: H1_TIME_ZONE, dateStyle: 'medium', timeStyle: 'long'
   })
   let state = loadState(plan, now())
-  const eco = fs.existsSync('eco.enabled')
-  const launch = () => require('playwright').chromium.launchPersistentContext('browser-profile', {
-    headless: false, viewport: null,
-    args: ['--start-maximized', '--disk-cache-size=33554432'],
-    locale: 'ru-RU', timezoneId: H1_TIME_ZONE
-  })
+  const eco = process.env.REWARD_ECO === undefined
+    ? fs.existsSync('eco.enabled') : process.env.REWARD_ECO === '1'
+  const launch = () => require('playwright').chromium.launchPersistentContext(
+    'browser-profile', browserOptions(eco, H1_TIME_ZONE)
+  )
   let context
   if (eco) {
     console.log('Экономный режим. Chromium запускается только для проверки.')
@@ -151,4 +160,4 @@ if (require.main === module) main().catch(err => {
   console.error('Ошибка службы', err.name, err.code || '', 'Проверьте профиль, Chromium и параметры systemd.')
   process.exit(1)
 })
-module.exports = { temporaryCheck, loadState, collect, attempt, rewards, isRewardsPage }
+module.exports = { browserOptions, temporaryCheck, loadState, collect, attempt, rewards, isRewardsPage }

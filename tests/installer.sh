@@ -11,6 +11,23 @@ preview=$(COLUMNS=80 bash install.sh --preview)
 [[ $preview == *'04/04'* && $preview == *'journalctl -u h1reward '* ]]
 [[ $preview != *$'\033'* ]]
 bash -n vnc-login.sh
+bash -n start.sh
+launcher="$PWD/start.sh"
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+(
+  cd "$tmp"
+  unset PROMO_TEST_MODE
+  cat > xvfb-run <<'MOCK'
+#!/bin/bash
+echo "display=$REWARD_ECO"
+MOCK
+  chmod +x xvfb-run
+  export PATH="$tmp:$PATH"
+  [[ $(bash "$launcher" false) == display=0 ]]
+  touch eco.enabled
+  [[ $(bash "$launcher" bash -c 'echo "$REWARD_ECO"') == 1 ]]
+)
 [[ $preview == *'06:00  →  06:10  →  06:20'* && $preview == *'16081:127.0.0.1:6081'* ]]
 compact=$(COLUMNS=28 bash install.sh --preview)
 [[ $compact != *'█'* && $compact == *'H1Reward'* ]]
