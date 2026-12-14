@@ -311,8 +311,12 @@ done
 ) || fail 'Не удалось установить зависимости приложения.'
 playwright_cli="$release/node_modules/playwright/cli.js"
 task 'Системные библиотеки Chromium' "$node" "$playwright_cli" install-deps chromium || fail 'Не удалось установить пакеты для Chromium.'
-task 'Проверка и загрузка Chromium' runuser -u "$service" -- env HOME="$data_dir" "$node" "$playwright_cli" install --no-shell chromium ||
+task 'Проверка и загрузка Chromium' runuser -u "$service" -- env HOME="$data_dir" PLAYWRIGHT_BROWSERS_PATH="$data_dir/.cache/ms-playwright" "$node" "$playwright_cli" install --no-shell chromium ||
   fail 'Не удалось установить Chromium. Подробности выше.'
+task 'Проверка Chromium от имени службы' runuser -u "$service" -- env HOME="$data_dir" PLAYWRIGHT_BROWSERS_PATH="$data_dir/.cache/ms-playwright" "$node" -e '
+  const { chromium } = require(process.argv[1])
+  require("node:child_process").execFileSync(chromium.executablePath(), ["--version"], { timeout: 15000 })
+' "$release/node_modules/playwright" || fail 'Chromium не запустился. Проверьте библиотеки, права и разрешение на запуск файлов в каталоге службы.'
 done_message 'Приложение и Chromium готовы.'
 
 cat > "$downloads/new.service" <<UNIT
@@ -328,6 +332,7 @@ TimeoutStartSec=90s
 User=$service
 WorkingDirectory=$data_dir
 Environment=HOME=$data_dir
+Environment=PLAYWRIGHT_BROWSERS_PATH=$data_dir/.cache/ms-playwright
 Environment=LANG=C.UTF-8
 Environment=H1_HOUR=$hour
 Environment=H1_MINUTE=$minute
