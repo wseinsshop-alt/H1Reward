@@ -301,8 +301,19 @@ esac
 # Keep package prompts from interrupting an SSH install or restarting sshd.
 stage 1
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
-task 'Обновление списка пакетов' apt-get update || fail 'Не удалось обновить список пакетов Ubuntu.'
-task 'Установка системных зависимостей' apt-get install -y util-linux ca-certificates curl xz-utils tzdata xvfb xauth x11-utils x11vnc novnc websockify ||
+# Keep package progress visible. Only bound lock and network waits, never kill dpkg.
+apt_task() {
+  local label=$1
+  shift
+  INSTALL_VERBOSE=1 task "$label" apt-get \
+    -o DPkg::Lock::Timeout=90 \
+    -o Acquire::Retries=2 \
+    -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 \
+    -o Dpkg::Options::=--force-confold \
+    "$@" </dev/null
+}
+apt_task 'Обновление списка пакетов' update || fail 'Не удалось обновить список пакетов Ubuntu.'
+apt_task 'Установка системных зависимостей' install -y util-linux ca-certificates curl xz-utils tzdata xvfb xauth x11-utils x11vnc novnc websockify ||
   fail 'Не удалось установить системные пакеты. Подробности выше.'
 done_message 'Системные пакеты готовы.'
 
