@@ -152,7 +152,9 @@ prompt() {
   printf '  %s[%s]%s  ›  ' "$second" "$2" "$reset" >&2
   IFS= read -r answer || fail 'Ввод прерван.'
   answer="${answer%$'\r'}"
-  answer="${answer:-$2}"
+  answer="${answer#"${answer%%[![:space:]]*}"}"
+  answer="${answer%"${answer##*[![:space:]]}"}"
+  answer="${answer:-${3-$2}}"
   if [[ ! -t 0 ]]; then
     printf '%s\n' "$answer" >&2
   fi
@@ -210,6 +212,9 @@ for file in "${app_files[@]}"; do
   [[ -f "$source_dir/$file" ]] || fail "В каталоге проекта нет $file."
 done
 
+exec 9>/run/h1reward-install.lock
+flock -n 9 || fail 'Другой экземпляр установщика уже запущен.'
+
 saved_setting() {
   local value=''
   if [[ -f $unit_path ]]; then
@@ -241,8 +246,12 @@ mode='УСТАНОВКА'
 banner "$mode"
 section 'Настройка расписания'
 printf '  Enter оставляет значение в квадратных скобках.\n\n'
+if [[ -f $unit_path ]]; then
+  printf '  Enter сохраняет накопленный сдвиг. Для нового отсчёта введите время явно.\n'
+fi
 while true; do
-  time="$(prompt 'Время старта (ЧЧ:ММ)' "$default_time")" || exit 1
+  entered_time="$(prompt 'Время старта (ЧЧ:ММ)' "$default_time" '')" || exit 1
+  time="${entered_time:-$default_time}"
   if [[ $time =~ ^[[:space:]]*([01]?[0-9]|2[0-3]):([0-5][0-9])[[:space:]]*$ ]]; then
     printf -v hour '%02d' "$((10#${BASH_REMATCH[1]}))"
     minute="${BASH_REMATCH[2]}"
@@ -268,7 +277,7 @@ done
 
 anchor="$(saved_setting H1_ANCHOR 0)"
 now=$(date +%s)
-if [[ ! $anchor =~ ^[1-9][0-9]*$ || $time != "$default_time" || $zone != "$default_zone" || $shift_min != "$default_shift" ]]; then
+if [[ ! $anchor =~ ^[1-9][0-9]*$ || -n $entered_time || $zone != "$default_zone" || $shift_min != "$default_shift" ]]; then
   anchor=$(TZ="$zone" date -d "today $time" +%s) || fail 'Недопустимое местное время.'
   if (( anchor + 60 <= now )); then anchor=$(TZ="$zone" date -d "tomorrow $time" +%s); fi
 else
@@ -288,8 +297,6 @@ case "${answer,,}" in
   *) printf '\n  Установка отменена.\n'; exit 0 ;;
 esac
 
-exec 9>/run/h1reward-install.lock
-flock -n 9 || fail 'Другой экземпляр установщика уже запущен.'
 
 # Keep package prompts from interrupting an SSH install or restarting sshd.
 stage 1
