@@ -9,7 +9,7 @@ if [[ -r /run/h1reward-manual ]] && read -r owner < /run/h1reward-manual &&
   [[ -x "$chrome" ]] || { echo 'Chromium не найден. Повторите установку.' >&2; exit 1; }
   exec xvfb-run -n 109 -f "$PWD/Xauthority" -s "-screen 0 1280x900x24 -nolisten tcp -noreset" \
     bash "$app/manual-display.sh" "$chrome" --user-data-dir="$PWD/browser-profile" \
-    --disk-cache-size=8388608 --start-maximized https://my.h1cloud.pro/
+    --disable-gpu --disable-dev-shm-usage --disk-cache-size=8388608 --start-maximized https://my.h1cloud.pro/
 fi
 paired=false
 if [[ -f /opt/rust404-promo/current/slot.cjs && -f browser-profile/Default/Preferences && ! -f login.enabled ]]; then

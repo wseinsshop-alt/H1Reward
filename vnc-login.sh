@@ -105,6 +105,7 @@ chmod 0644 /run/h1reward-manual
 systemctl restart h1reward || fail 'Не удалось запустить Chromium. Проверьте journalctl -u h1reward.'
 [[ -s $auth_file ]] || fail 'Xvfb не подготовил экран. Проверьте journalctl -u h1reward.'
 start_vnc() {
+  : >"$vnc_log"
   runuser -u "$service" -- x11vnc -norc -display :109 -auth "$auth_file" \
     -localhost -listen 127.0.0.1 -no6 -rfbport "$vnc_port" -rfbauth "$password_file" \
     -forever -noshm >"$vnc_log" 2>&1 9>&- &
@@ -173,7 +174,10 @@ for retry in 1 2 3; do
         fi
         sleep 0.1
       done
-      break
+      if [[ $restored == true ]]; then break; fi
+      # Retry if X disappeared between the probe and x11vnc startup.
+      if kill -0 "$vnc_pid" 2>/dev/null; then break; fi
+      wait "$vnc_pid" 2>/dev/null || true
     fi
     sleep 1
   done

@@ -34,6 +34,10 @@ case "${0##*/}" in
     elif [[ $fixture_case == xio && $* == *websockify* ]]; then
       exec sleep 15
     elif [[ $fixture_case == xio ]]; then
+      if [[ -e $root/retry && ! -e $root/race ]]; then
+        touch "$root/race"
+        exit 1
+      fi
       echo PORT=15911
       if [[ ! -e $root/retry ]]; then
         touch "$root/retry"
@@ -66,9 +70,10 @@ for fixture_case in cancel badstart badvnc; do
 done
 echo 'Login lifecycle checks passed'
 for option in '' --tiger; do
-  rm -f retry
+  rm -f retry race
   : > events
   if fixture_case=xio bash login $option >output 2>&1; then exit 1; fi
+  [[ -e race ]] || exit 1
   grep -q 'Экран восстановлен' output || { cat output; exit 1; }
   [[ $(cat events) == $'manual\nresumed' ]]
 done
