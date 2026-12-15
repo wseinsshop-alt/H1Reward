@@ -378,9 +378,33 @@ install -d -m 0755 /opt/reward-chromium "$browser_dir"
   flock -x 8
   task 'Проверка и загрузка Chromium' env PLAYWRIGHT_BROWSERS_PATH="$browser_dir" PLAYWRIGHT_SKIP_BROWSER_GC=1 "$node" "$playwright_cli" install --no-shell chromium
 ) 8>/opt/reward-chromium/install.lock || fail 'Не удалось установить Chromium.'
+# Ubuntu 24.04 restricts user namespaces for unprofiled applications.
+if [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || true) == 1 ]]; then
+  command -v apparmor_parser >/dev/null || fail 'Для настройки песочницы нужен пакет apparmor.'
+  chrome_path=$(PLAYWRIGHT_BROWSERS_PATH="$browser_dir" "$node" -p 'require(process.argv[1]).chromium.executablePath()' "$release/node_modules/playwright")
+  chrome_path=$(realpath -e -- "$chrome_path")
+  [[ $chrome_path == "$browser_dir"/* && $chrome_path =~ ^/opt/reward-chromium/[a-zA-Z0-9._/-]+/chrome$ ]] ||
+    fail 'Неожиданный путь Chromium для AppArmor.'
+  parent=$chrome_path
+  while [[ $parent != / ]]; do
+    [[ $(stat -c %u "$parent") == 0 && -z $(find "$parent" -maxdepth 0 -perm /022 -print) ]] ||
+      fail "Небезопасные права для профиля AppArmor: $parent"
+    parent=$(dirname "$parent")
+  done
+  cat > "$downloads/h1reward-chromium" <<PROFILE
+abi <abi/4.0>,
+include <tunables/global>
+profile h1reward-chromium "$chrome_path" flags=(unconfined) {
+  userns,
+}
+PROFILE
+  apparmor_parser -r "$downloads/h1reward-chromium" || fail 'Не удалось загрузить профиль AppArmor для Chromium.'
+  install -m 0644 "$downloads/h1reward-chromium" /etc/apparmor.d/h1reward-chromium
+fi
 task 'Проверка Chromium от имени службы' runuser -u "$service" -- env HOME="$data_dir" PLAYWRIGHT_BROWSERS_PATH="$browser_dir" "$node" -e '
   const { chromium } = require(process.argv[1])
-  require("node:child_process").execFileSync(chromium.executablePath(), ["--version"], { timeout: 15000 })
+  chromium.launch({ headless: true, executablePath: chromium.executablePath(), chromiumSandbox: true, timeout: 20000 })
+    .then(browser => browser.close()).catch(error => { console.error(error.message); process.exitCode = 1 })
 ' "$release/node_modules/playwright" || fail 'Chromium не запустился. Проверьте библиотеки, права и разрешение на запуск файлов в каталоге службы.'
 done_message 'Приложение и Chromium готовы.'
 
