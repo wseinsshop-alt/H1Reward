@@ -29,5 +29,5 @@ for script in index.cjs schedule.cjs slot.cjs; do
   /opt/h1reward-node/bin/node --check "$script"
 done
 
-printf '\n\n\n\nyes\n' | bash install.sh
+printf '\\n\\n\\nyes\\n' | bash install.sh
 printf '%s\n' "$rev" > "$marker"
