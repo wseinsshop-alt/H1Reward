@@ -11,7 +11,7 @@ H1Reward открывает [«Бонусы и друзья»](https://my.h1clou
 [Команда для входа](#login) открывает Chromium отдельно от Playwright. Если у вас предыдущая версия, обновите проект **на VPS** из каталога H1Reward. Установщик сохраняет профиль. Подтвердите прежнее расписание.
 
 ```bash
-git pull --ff-only && sudo bash install.sh
+cd /root/H1Reward && git pull --ff-only && bash install.sh
 ```
 
 Если предупреждение остаётся, проверьте, на какой странице оно появляется. Для Google см. [поддерживаемые браузеры](https://support.google.com/accounts/answer/7675428?hl=ru). Если H1Cloud предлагает другой официальный способ входа для вашего аккаунта, можно воспользоваться им. Не игнорируйте ошибки сертификата.
@@ -29,16 +29,19 @@ sudo journalctl -k --since "15 minutes ago" --no-pager | grep -Ei 'out of memory
 
 ## Автообновление
 
-Выполните из свежей копии этого репозитория после установки и входа. Требуются Git и работающий systemd. Задание cron.daily запускает код из main с правами root. Включайте только для доверенного репозитория. Первая проверка переустановит службу с сохранением расписания, затем установка повторится только при новом коммите. Остановленная служба и режим ручного входа с login.enabled пропускаются.
+Задание `cron.daily` проверяет ветку `main` раз в сутки и запускает установщик только при новом коммите. Оно пропускает обновление, если служба остановлена или один из двух проектов открыт в ручном VNC-сеансе. Установщик сохраняет расписание и профиль Chromium. Автообновление запускает код репозитория с правами root — включайте его только если доверяете исходникам.
+
+Выполните **на VPS из-под root** после установки и первого входа. Важно перейти в каталог репозитория, иначе команда `install` не найдёт `update.sh`.
 
 ```bash
-sudo apt-get install -y git cron
-sudo systemctl enable --now cron
-sudo install -m 755 update.sh /etc/cron.daily/h1reward-update
-sudo /etc/cron.daily/h1reward-update
+apt-get update && apt-get install -y git cron
+systemctl enable --now cron
+cd /root/H1Reward
+install -m 755 "$PWD/update.sh" /etc/cron.daily/h1reward-update
+/etc/cron.daily/h1reward-update
 ```
 
-Отключить ежедневную проверку можно командой `sudo chmod -x /etc/cron.daily/h1reward-update`.
+Если каталог репозитория расположен иначе, замените `/root/H1Reward` на его фактический путь. Отключить ежедневную проверку можно командой `chmod -x /etc/cron.daily/h1reward-update`.
 
 <a id="requirements"></a>
 ## Системные требования
@@ -120,13 +123,21 @@ command -v flock
 Подключитесь к VPS по SSH. Если вы вошли под root, выполните команду ниже.
 
 ```bash
-apt-get update && apt-get install -y git ca-certificates && git clone https://github.com/wseinsshop-alt/H1Reward.git && cd H1Reward && bash install.sh
-```
+set -e
+apt-get update
+apt-get install -y git ca-certificates
 
-Если вы вошли под обычным пользователем с правами sudo, используйте этот вариант.
+if [ -d /root/H1Reward/.git ]; then
+  git -C /root/H1Reward pull --ff-only
+elif [ ! -e /root/H1Reward ]; then
+  git clone https://github.com/wseinsshop-alt/H1Reward.git /root/H1Reward
+else
+  echo "/root/H1Reward существует, но это не Git-репозиторий. Переименуйте папку или выберите другой путь." >&2
+  exit 1
+fi
 
-```bash
-sudo apt-get update && sudo apt-get install -y git ca-certificates && git clone https://github.com/wseinsshop-alt/H1Reward.git && cd H1Reward && sudo bash install.sh
+cd /root/H1Reward
+bash install.sh
 ```
 
 Подтвердите параметры словом `да`. Установщик подготовит Node.js 22, Chromium, виртуальный экран и службу с автозапуском.
@@ -210,7 +221,17 @@ sudo bash install.sh
 
 ### Тесты
 
-Для тестов нужен Chromium Headless Shell, который не ставится при обычной установке службы с флагом `--no-shell`. Если уже установлены системные библиотеки, загрузите только тестовый браузер командой `npx playwright install --only-shell chromium` после `npm ci`. Для новой машины с Node.js 22 и новее выполните `npm ci`, `npx playwright install --with-deps chromium` и `npm test`. Браузерные тесты подменяют страницу и ответы сервера. Для них не нужен аккаунт H1Cloud.
+Для локального запуска тестов нужны Node.js 22 или новее и Chromium. Команды выполняются из каталога репозитория. Браузерные тесты используют локальные подмены страницы и ответов сервера; вход в аккаунт H1Cloud и реальные начисления не затрагиваются.
+
+```bash
+npm ci
+npx playwright install --with-deps chromium
+npm test
+bash tests/installer.sh
+bash tests/login.sh
+for file in install.sh update.sh start.sh vnc-login.sh manual-display.sh; do bash -n "$file"; done
+for file in index.cjs schedule.cjs slot.cjs; do node --check "$file"; done
+```
 
 Независимый проект. Интерфейс сайта и условия начисления могут измениться.
 
