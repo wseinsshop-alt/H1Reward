@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install Chromium for mocked browser tests
+        run: npx playwright install --with-deps chromium
+      - run: npm test
+      - run: bash tests/installer.sh
+      - run: bash tests/login.sh
+      - name: Check shell syntax
+        run: |
+          for file in install.sh update.sh start.sh vnc-login.sh manual-display.sh; do
+            bash -n "$file"
+          done
+      - name: Check JavaScript syntax
+        run: |
+          for file in index.cjs schedule.cjs slot.cjs; do
+            node --check "$file"
+          done
