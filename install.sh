@@ -313,7 +313,7 @@ apt_task() {
     "$@" </dev/null
 }
 apt_task 'Обновление списка пакетов' update || fail 'Не удалось обновить список пакетов Ubuntu.'
-apt_task 'Установка системных зависимостей' install -y util-linux ca-certificates curl xz-utils tzdata xvfb xauth x11-utils x11vnc novnc websockify ||
+apt_task 'Установка системных зависимостей' install -y util-linux apparmor ca-certificates curl xz-utils tzdata xvfb xauth x11-utils x11vnc novnc websockify ||
   fail 'Не удалось установить системные пакеты. Подробности выше.'
 done_message 'Системные пакеты готовы.'
 
