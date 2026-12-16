@@ -297,6 +297,10 @@ case "${answer,,}" in
   *) printf '\n  Установка отменена.\n'; exit 0 ;;
 esac
 
+# AutoReward and H1Reward share system packages and a versioned Chromium build.
+# Serialize full installs so apt, AppArmor, and the shared browser cache cannot race.
+exec 7>/run/reward-install.lock
+flock -w 900 7 || fail 'Не удалось дождаться общего установщика AutoReward/H1Reward.'
 
 # Keep package prompts from interrupting an SSH install or restarting sshd.
 stage 1
