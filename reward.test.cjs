@@ -35,6 +35,8 @@ before(async () => {
 after(async () => browser?.close())
 const spin = '<button aria-disabled="false" onclick="fetch(\'/api/bonus/claim\',{method:\'POST\'})">Крутить</button>'
 for (const [label, html, body, clicks, closed] of [
+  ['late card', '<button hidden onclick="fetch(\'/api/bonus/claim\',{method:\'POST\'})">Крутить</button><script>setTimeout(()=>document.querySelector("section button").hidden=false,250)</script>',{claimed:true},1,true],
+  ['payment overrides spin',spin+'<a href="/balance">Оплата</a>',{},0,true],
   ['credited',spin,{claimed:true,amount:2},1,true],
   ['server cooldown',spin,{claimed:false},1,false],
   ['waiting','<button aria-disabled="true">Приходите завтра</button>',{},0,false],
@@ -71,4 +73,19 @@ test('only the rewards page, including its trailing slash, is eligible', () => {
   assert.ok(isRewardsPage(rewards + '/?from=account#bonus'))
   assert.ok(!isRewardsPage('https://example.org/rewards'))
   assert.ok(!isRewardsPage(rewards + '/other'))
+})
+
+test('window expires while rendering without reserving or sending a click', async t => {
+  const context = await browser.newContext()
+  t.after(() => context.close())
+  let requests = 0
+  await context.route('**/*', route => {
+    if (route.request().url() !== rewards) { requests++; return route.abort() }
+    return route.fulfill({ contentType: 'text/html; charset=utf-8',
+      body: '<section aria-label="Ежедневный бонус">'+spin+'</section>' })
+  })
+  const writes = []
+  await attempt(context, start, state => writes.push(state), () => false)
+  assert.deepEqual(writes, [{closed:start}])
+  assert.equal(requests, 0)
 })

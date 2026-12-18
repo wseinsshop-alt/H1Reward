@@ -11,17 +11,28 @@ function isRewardsPage(url) {
   return origin === 'https://my.h1cloud.pro' && pathname.replace(/\/$/, '') === '/rewards'
 }
 
-async function collect(page, reserve) {
+async function collect(page, reserve, eligible = () => true) {
   await page.goto(rewards, { waitUntil: 'domcontentloaded', timeout: 45000 })
+  if (!isRewardsPage(page.url())) return 'login'
   const card = page.locator('section[aria-label="Ежедневный бонус"]')
   await card.waitFor({ timeout: 15000 })
   if (!isRewardsPage(page.url())) return 'login'
-  if (await card.locator('a[href^="/balance"]').isVisible()) return 'locked'
+  const payment = card.locator('a[href^="/balance"]').first()
   const spin = card.getByRole('button', { name: 'Крутить', exact: true })
-  if (!await spin.isVisible() || !await spin.isEnabled()) return 'wait'
+  const cooldown = card.getByText(/приходите завтра/i)
+  const credited = card.getByText(/зачислено на баланс/i).first()
+  await spin.or(payment).or(cooldown).filter({ visible: true }).first()
+    .waitFor({ timeout: 10000 }).catch(error => {
+      if (error.name !== 'TimeoutError') throw error
+    })
+  if (await payment.isVisible()) return 'locked'
+  if (await cooldown.isVisible() || !await spin.isVisible() || !await spin.isEnabled()) return 'wait'
   await spin.click({ trial: true, timeout: 5000 })
-  // Сохраняем попытку до клика на случай обрыва связи или перезапуска.
   if (!isRewardsPage(page.url())) return 'login'
+  if (await payment.isVisible()) return 'locked'
+  if (await cooldown.isVisible() || !await spin.isEnabled()) return 'wait'
+  const oldNotice = await credited.isVisible()
+  if (!eligible()) return 'expired'
   reserve()
   const response = page.waitForResponse(r =>
     r.url() === 'https://my.h1cloud.pro/api/bonus/claim' &&
@@ -34,11 +45,13 @@ async function collect(page, reserve) {
     if (data?.claimed === false) return 'wait'
     if (data?.claimed === true) return 'success'
   }
-  return await card.getByText(/зачислено на баланс/i).waitFor({ timeout: 7000 })
+  if (oldNotice || !isRewardsPage(page.url())) return 'unknown'
+  return await credited.waitFor({ timeout: 7000 })
     .then(() => 'success', () => 'unknown')
 }
 
 const messages = {
+  expired: 'Окно закончилось во время загрузки. Нажатия не было.',
   success: 'Зачисление подтверждено.',
   locked: 'H1Cloud требует пополнения или оплаты. Действий нет.',
   wait: 'Бонус пока недоступен.',
@@ -74,7 +87,7 @@ function loadState(plan, timestamp, file = 'state.json') {
   return safe
 }
 
-async function attempt(context, slot, persist = save) {
+async function attempt(context, slot, persist = save, eligible = () => true) {
   let page, reserved = false
   let status
   try {
@@ -82,7 +95,7 @@ async function attempt(context, slot, persist = save) {
     status = await collect(page, () => {
       persist({ closed: slot })
       reserved = true
-    })
+    }, eligible)
   } catch {
     status = reserved ? 'unknown' : 'login'
   } finally {
@@ -100,7 +113,7 @@ async function temporaryCheck(launch, plan, state, slot, check = attempt) {
   try {
     // Startup on a shared CPU can outlast the remaining window.
     if (plan(now(), state).slot !== slot) return state
-    return await check(context, slot)
+    return await check(context, slot, save, () => plan(now(), state).slot === slot)
   } finally {
     await context.close()
   }
@@ -148,7 +161,7 @@ async function main() {
         state = await require('./slot.cjs')(() =>
           plan(now(), state).slot === slot ? temporaryCheck(launch, plan, state, slot) : state)
       } else {
-        state = await attempt(context, slot)
+        state = await attempt(context, slot, save, () => plan(now(), state).slot === slot)
       }
       continue
     }
