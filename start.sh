@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # WorkingDirectory is the service's private data directory.
 set -euo pipefail
+umask 077
+if [[ -L Xauthority || ( -e Xauthority && ! -O Xauthority ) ]]; then
+  rm -f -- Xauthority
+fi
 # Ignore a stale marker after an interrupted SSH session.
 if [[ -r /run/h1reward-manual ]] && read -r owner < /run/h1reward-manual &&
    [[ $owner =~ ^[1-9][0-9]*$ && -d /proc/$owner ]]; then

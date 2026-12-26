@@ -9,7 +9,9 @@ grep -Fq 'web_port=6081' vnc-login.sh
 grep -Fq 'vnc_port=15911' vnc-login.sh
 grep -Fq 'xvfb-run -n 109' start.sh
 help=$(bash install.sh --help)
-[[ $help == *--preview* ]]
+[[ $help == *--preview* && $help == *--check* && $help == *--yes* ]]
+if bash install.sh --yes --test >/dev/null 2>&1; then exit 1; fi
+if bash install.sh --yes --check >/dev/null 2>&1; then exit 1; fi
 preview=$(COLUMNS=80 bash install.sh --preview)
 [[ $preview == *'ПРЕДПРОСМОТР'* && $preview == *'H1Reward'* ]]
 [[ $preview == *'04/04'* && $preview == *'journalctl -u h1reward '* ]]
