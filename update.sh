@@ -25,7 +25,7 @@ marker=/opt/h1reward/updated-revision
 for script in install.sh update.sh start.sh vnc-login.sh manual-display.sh; do
   bash -n "$script"
 done
-for script in index.cjs schedule.cjs slot.cjs; do
+for script in index.cjs menu.cjs menu-service.cjs menu-plan.cjs schedule.cjs slot.cjs; do
   /opt/h1reward-node/bin/node --check "$script"
 done
 

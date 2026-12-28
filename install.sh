@@ -132,6 +132,7 @@ task() {
 
 commands() {
   section 'Управление на VPS'
+  printf '  sudo bash %s/current/install.sh --menu\n' "$app_dir"
   printf '  sudo bash %s/current/install.sh --check\n' "$app_dir"
   printf '  %s\n' 'sudo systemctl status h1reward --no-pager' \
     'sudo journalctl -u h1reward -n 30 -f'
@@ -229,15 +230,14 @@ diagnose() {
   systemctl show "$service.service" -p Environment --value 2>/dev/null | tr ' ' '\n' |
     grep -E '^H1_(HOUR|MINUTE|TIME_ZONE|ANCHOR|SHIFT)=[a-zA-Z0-9_+./:-]+$' || true
   section 'Доступность HTTPS с VPS'
-  for address in 'https://my.h1cloud.pro/rewards'; do
-    if code=$(curl -q -sS -o /dev/null --connect-timeout 8 --max-time 15 -w '%{http_code}' "$address") &&
-       [[ $code =~ ^[23][0-9][0-9]$ ]]; then
-      done_message "$address · HTTP $code"
-    else
-      printf '  × %s · HTTP %s. Проверьте DNS и доступ с VPS.\n' "$address" "${code:-000}"
-      errors=$((errors+1))
-    fi
-  done
+  address='https://my.h1cloud.pro/rewards'
+  if code=$(curl -q -sS -o /dev/null --connect-timeout 8 --max-time 15 -w '%{http_code}' "$address") &&
+     [[ $code =~ ^[23][0-9][0-9]$ ]]; then
+    done_message "$address · HTTP $code"
+  else
+    printf '  × %s · HTTP %s. Проверьте DNS и доступ с VPS.\n' "$address" "${code:-000}"
+    errors=$((errors+1))
+  fi
   commands
   (( errors == 0 ))
 }
@@ -254,8 +254,19 @@ case "${1:-}" in
     preview_plan
     next_steps
     exit 0 ;;
+  --menu|--status|--menu-preview)
+    menu_node="$node_dir/bin/node"
+    if [[ $1 == --menu-preview ]]; then
+      if [[ ! -x $menu_node ]]; then menu_node=node; fi
+    elif [[ $EUID != 0 || ! -x $menu_node ]]; then
+      fail 'После установки запустите меню на VPS через sudo bash install.sh --menu.'
+    fi
+    exec "$menu_node" "$source_dir/menu.cjs" "$1" ;;
   --help|-h)
     printf '%s\n' 'H1Reward  /  Ежедневный бонус H1Cloud' '  sudo bash install.sh' '  Время первого запуска и сдвиг задаются при установке.' \
+      '  sudo bash install.sh --menu  Обзор, журнал и настройка расписания' \
+      '  sudo bash install.sh --status  Сводка без изменений' \
+      '  bash install.sh --menu-preview  Пример меню без доступа к службе' \
       '  bash install.sh --preview    Пример без установки и без root' \
       '  sudo bash install.sh --yes   Установить с сохранёнными настройками или значениями по умолчанию' \
       '  sudo bash install.sh --check Диагностика без запуска браузера и получения бонуса' \
@@ -287,7 +298,7 @@ case "$(uname -m)" in
   *) fail 'Поддерживаются процессоры x86_64 и aarch64.' ;;
 esac
 
-app_files=(install.sh manual-display.sh slot.cjs index.cjs schedule.cjs package.json package-lock.json vnc-login.sh start.sh)
+app_files=(install.sh menu.cjs menu-service.cjs menu-plan.cjs manual-display.sh slot.cjs index.cjs schedule.cjs package.json package-lock.json vnc-login.sh start.sh)
 for file in "${app_files[@]}"; do
   [[ -f "$source_dir/$file" ]] || fail "В каталоге проекта нет $file."
 done
