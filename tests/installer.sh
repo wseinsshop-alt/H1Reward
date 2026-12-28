@@ -74,4 +74,61 @@ done <<<"$compact"
   grep -Fq "chromium_dependencies" install.sh
 )
 
+# Exercise the public CLI without connecting to the host's systemd.
+(
+  mock_dir=$(mktemp -d)
+  trap 'rm -rf -- "$mock_dir"' EXIT
+  export PATH="$mock_dir:$PATH"
+  cat > "$mock_dir/systemctl" <<'STUB'
+#!/usr/bin/env bash
+[[ $2 == *.service ]] || exit 91
+case $1 in
+  is-active) echo "${MOCK_STATE:-active}" ;;
+  is-enabled) echo enabled ;;
+  start|restart|stop) echo "action $*" ;;
+  *) exit 92 ;;
+esac
+STUB
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "logs $*"' > "$mock_dir/journalctl"
+  chmod +x "$mock_dir/"*
+  [[ $(bash install.sh --status) == *'h1reward.service'*'active'*'enabled'* ]]
+  if MOCK_STATE=inactive bash install.sh --status >/dev/null; then exit 1; fi
+  [[ $(bash install.sh --logs) == 'logs -u h1reward.service -n 50 --no-pager' ]]
+  for verb in start stop restart; do
+    [[ $(bash install.sh "--$verb") == "action $verb h1reward.service" ]]
+  done
+  if bash install.sh --stop --start >/dev/null 2>&1; then exit 1; fi
+  switched=$(printf '6\n2\n2\n0\n' | bash install.sh --menu)
+  [[ $switched == *'logs -u h1reward.service -n 50 --no-pager'* ]]
+  result=$(printf '4\nno\n5\nда\n0\n' | bash install.sh --menu)
+  [[ $result != *'action stop'* && $result == *'action restart h1reward.service'* ]]
+)
+
+(
+  # Test diagnostics with simulated transport and systemd responses.
+  source <(sed -n '/^check_https() {$/,/^}$/p; /^check_schedule() {$/,/^}$/p' install.sh)
+  done_message() { echo "$1"; }
+  curl() { echo "$http"; return "${transport:-0}"; }
+  http=200
+  check_https https://example.invalid >/dev/null
+  http=403
+  if check_https https://example.invalid >/dev/null; then exit 1; fi
+  http=500
+  if check_https https://example.invalid >/dev/null; then exit 1; fi
+  for transport in 6 7 28 60; do
+    if msg=$(check_https https://example.invalid); then exit 1; fi
+    if [[ $transport == 6 ]]; then [[ $msg == *DNS* ]]; else [[ $msg != *DNS* ]]; fi
+  done
+  service=example
+  unit_path=$(mktemp)
+  trap 'rm -f -- "$unit_path"' EXIT
+  printf 'Environment=%s\n' H1_HOUR=19 H1_MINUTE=30 H1_TIME_ZONE=Europe/Moscow H1_ANCHOR=1798389000 H1_SHIFT=10 > "$unit_path"
+  systemctl() { echo "$mock_settings"; }
+  mock_settings="$(sed 's/^Environment=//' "$unit_path" | tr '\n' ' ')OTHER=private"
+  output=$(check_schedule)
+  [[ $output != *private* && $output == *'H1_HOUR=19'* ]]
+  mock_settings=${mock_settings/H1_HOUR=19/H1_HOUR=05}
+  if check_schedule >/dev/null; then exit 1; fi
+)
+
 echo 'H1Reward · проверка установщика пройдена'

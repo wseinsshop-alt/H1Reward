@@ -132,6 +132,7 @@ task() {
 
 commands() {
   section 'Управление на VPS'
+  printf '  sudo bash %s/current/install.sh --menu\n' "$app_dir"
   printf '  sudo bash %s/current/install.sh --check\n' "$app_dir"
   printf '  %s\n' 'sudo systemctl status h1reward --no-pager' \
     'sudo journalctl -u h1reward -n 30 -f'
@@ -189,8 +190,61 @@ schedule_summary() {
   done
 }
 
+check_https() {
+  local address=$1 code rc reason
+  if code=$(curl -q -sS -o /dev/null --connect-timeout 8 --max-time 15 -w '%{http_code}' "$address"); then
+    case "$code" in
+      2[0-9][0-9]) done_message "$address · HTTP $code" ; return 0 ;;
+      3[0-9][0-9]) printf '  ! %s · HTTP %s. Перенаправление.\n' "$address" "$code"; return 0 ;;
+      401|403)
+        reason='Сайт отклонил запрос без профиля Chromium.' ;;
+      429) reason='Слишком много запросов. Повторите проверку позже.' ;;
+      5[0-9][0-9]) reason='Ошибка сервера. Повторите проверку позже.' ;;
+      *) reason='Неожиданный ответ сайта.' ;;
+    esac
+    printf '  × %s · HTTP %s. %s\n' "$address" "$code" "$reason"
+  else
+    rc=$?
+    case "$rc" in
+      6) reason='Не удалось определить адрес сайта. Проверьте DNS.' ;;
+      7) reason='Не удалось подключиться к серверу.' ;;
+      28) reason='Истекло время ожидания.' ;;
+      35|51|60|77) reason='Проверьте TLS, сертификаты и время на VPS.' ;;
+      *) reason='Не удалось завершить запрос.' ;;
+    esac
+    printf '  × %s · curl %s. %s\n' "$address" "$rc" "$reason"
+  fi
+  return 1
+}
+
+# Compare the unit on disk with the settings loaded by systemd. Never print
+# the whole Environment property, which may contain unrelated secrets.
+check_schedule() {
+  local settings key saved loaded failed=0
+  local -a keys=(H1_HOUR H1_MINUTE H1_TIME_ZONE H1_ANCHOR H1_SHIFT)
+  if ! settings=$(systemctl show "$service.service" -p Environment --value); then
+    printf '  × Не удалось прочитать расписание systemd.\n'
+    return 1
+  fi
+  for key in "${keys[@]}"; do
+    saved=$(sed -n "s/^Environment=$key=//p" "$unit_path" | tail -n 1) || saved=''
+    loaded=$(tr ' ' '\n' <<< "$settings" | sed -n "s/^$key=//p" | tail -n 1)
+    if [[ ! $loaded =~ ^[a-zA-Z0-9_+./:-]+$ ]]; then
+      printf '  × %s отсутствует или имеет неверный формат.\n' "$key"
+      failed=1
+      continue
+    fi
+    printf '  %s=%s\n' "$key" "$loaded"
+    if [[ $loaded != "$saved" ]]; then
+      printf '  × %s отличается от файла службы. Проверьте переопределения systemd.\n' "$key"
+      failed=1
+    fi
+  done
+  return "$failed"
+}
+
 diagnose() {
-  local errors=0 address code active chrome_dir
+  local errors=0 active chrome_dir
   banner 'ДИАГНОСТИКА'
   section 'Служба и профиль'
   if active=$(systemctl is-active "$service.service" 2>/dev/null) && [[ $active == active ]]; then
@@ -226,23 +280,73 @@ diagnose() {
   fi
   if [[ -f /run/$service-manual ]]; then printf '  Есть отметка ручного входа.\n'; fi
   section 'Настройки systemd'
-  systemctl show "$service.service" -p Environment --value 2>/dev/null | tr ' ' '\n' |
-    grep -E '^H1_(HOUR|MINUTE|TIME_ZONE|ANCHOR|SHIFT)=[a-zA-Z0-9_+./:-]+$' || true
+  check_schedule || errors=$((errors+1))
   section 'Доступность HTTPS с VPS'
-  for address in 'https://my.h1cloud.pro/rewards'; do
-    if code=$(curl -q -sS -o /dev/null --connect-timeout 8 --max-time 15 -w '%{http_code}' "$address") &&
-       [[ $code =~ ^[23][0-9][0-9]$ ]]; then
-      done_message "$address · HTTP $code"
-    else
-      printf '  × %s · HTTP %s. Проверьте DNS и доступ с VPS.\n' "$address" "${code:-000}"
-      errors=$((errors+1))
-    fi
-  done
+  check_https 'https://my.h1cloud.pro/rewards' || errors=$((errors+1))
   commands
   (( errors == 0 ))
 }
 
 unattended=false
+# These actions never enter the installer or download dependencies.
+service_status() {
+  local unit=$1 state boot
+  state=$(systemctl is-active "$unit") || state=${state:-unknown}
+  boot=$(systemctl is-enabled "$unit") || boot=${boot:-unknown}
+  printf '  %-24s %s · автозапуск %s\n' "$unit" "$state" "$boot"
+  [[ $state == active ]]
+}
+
+service_menu() {
+  local unit=$1 choice action answer i
+  local -a projects=(AutoReward H1Reward SellBot FunPay VPN-Watch AI-Chat)
+  local -a units=(rust404promo h1reward shop-bot funpay-pulse vpn-watch ai-chat)
+  while true; do
+    printf '\n'
+    service_status "$unit" || :
+    printf '%s\n' '  1  Обновить статус    2  Журнал' \
+      '  3  Запустить          4  Остановить' \
+      '  5  Перезапустить      6  Выбрать службу' '  0  Выход'
+    printf '  Выбор › '
+    IFS= read -r choice || return 0
+    case "$choice" in
+      0) return 0 ;;
+      1) continue ;;
+      2) journalctl -u "$unit" -n 50 --no-pager || printf '  Журнал недоступен.\n'; continue ;;
+      3) action=start ;;
+      4) action=stop ;;
+      5) action=restart ;;
+      6)
+        for i in "${!units[@]}"; do
+          printf '  %d  %-12s ' "$((i+1))" "${projects[i]}"
+          service_status "${units[i]}.service" 2>/dev/null || :
+        done
+        printf '  Номер службы (0 — назад) › '
+        IFS= read -r choice || return 0
+        if [[ $choice =~ ^[1-6]$ ]]; then unit="${units[choice-1]}.service"; fi
+        continue ;;
+      *) printf '  Выберите пункт от 0 до 6.\n'; continue ;;
+    esac
+    printf '  %s · %s — введите «да» для подтверждения › ' "$unit" "$action"
+    IFS= read -r answer || return 0
+    [[ $answer == да ]] || continue
+    systemctl "$action" "$unit" || printf '  Действие не выполнено. Проверьте журнал.\n' >&2
+  done
+}
+
+case ${1:-} in
+  --menu|--status|--logs|--start|--stop|--restart)
+    [[ $# == 1 ]] || fail 'Используйте одну команду управления.'
+    unit_name=h1reward.service
+    case "$1" in
+      --status) service_status "$unit_name" ;;
+      --logs) journalctl -u "$unit_name" -n 50 --no-pager ;;
+      --menu) service_menu "$unit_name" ;;
+      *) systemctl "${1#--}" "$unit_name" ;;
+    esac
+    exit 0 ;;
+esac
+
 [[ $# -le 1 ]] || fail 'Используйте только один режим. См. bash install.sh --help.'
 case "${1:-}" in
   --preview)
@@ -255,6 +359,9 @@ case "${1:-}" in
     next_steps
     exit 0 ;;
   --help|-h)
+    printf '%s\n' '  sudo bash install.sh --menu  Управление службами VPS' \
+      '  --status  Состояние службы и автозапуск    --logs  Последние 50 строк журнала' \
+      '  --start   Запустить    --stop  Остановить    --restart  Перезапустить'
     printf '%s\n' 'H1Reward  /  Ежедневный бонус H1Cloud' '  sudo bash install.sh' '  Время первого запуска и сдвиг задаются при установке.' \
       '  bash install.sh --preview    Пример без установки и без root' \
       '  sudo bash install.sh --yes   Установить с сохранёнными настройками или значениями по умолчанию' \
@@ -306,8 +413,10 @@ saved_setting() {
 saved_hour="$(saved_setting H1_HOUR 06)"
 saved_minute="$(saved_setting H1_MINUTE 00)"
 default_time=06:00
-if [[ $saved_hour =~ ^([01][0-9]|2[0-3])$ && $saved_minute =~ ^[0-5][0-9]$ ]]; then
-  default_time="$saved_hour:$saved_minute"
+if [[ $saved_hour =~ ^([01]?[0-9]|2[0-3])$ && $saved_minute =~ ^[0-5]?[0-9]$ ]]; then
+  printf -v default_time '%02d:%02d' "$((10#$saved_hour))" "$((10#$saved_minute))"
+elif [[ $unattended == true ]]; then
+  fail 'Время в файле службы повреждено. Укажите его в интерактивном режиме.'
 fi
 
 valid_zone() {
@@ -318,7 +427,11 @@ valid_zone() {
 }
 
 default_zone="$(saved_setting H1_TIME_ZONE Europe/Moscow)"
-valid_zone "$default_zone" || default_zone=Europe/Moscow
+if ! valid_zone "$default_zone"; then
+  [[ $unattended == false ]] || fail 'Проверьте часовой пояс службы и установку tzdata.'
+  default_zone=Europe/Moscow
+  valid_zone "$default_zone" || fail 'Не найдена зона Europe/Moscow. Проверьте tzdata.'
+fi
 default_shift="$(saved_setting H1_SHIFT 10)"
 if [[ ! $default_shift =~ ^(0|[1-9][0-9]{0,3})$ ]] || (( default_shift >= 1440 )); then
   default_shift=10
@@ -599,6 +712,7 @@ keep_release=true
 start_service() {
   install -m 0644 "$downloads/new.service" "$unit_path" &&
     systemctl daemon-reload &&
+    check_schedule &&
     systemctl restart "$service.service" &&
     systemctl is-active --quiet "$service.service" &&
     systemctl enable "$service.service"
