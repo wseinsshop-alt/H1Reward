@@ -106,7 +106,9 @@ STUB
 
 (
   # Test diagnostics with simulated transport and systemd responses.
-  source <(sed -n '/^check_https() {$/,/^}$/p; /^check_schedule() {$/,/^}$/p' install.sh)
+  source <(sed -n '/^valid_zone() {$/,/^diagnose() {$/p' install.sh | sed '$d')
+  section() { echo "$1"; }
+  second='' reset=''
   done_message() { echo "$1"; }
   curl() { echo "$http"; return "${transport:-0}"; }
   http=200
@@ -128,14 +130,13 @@ STUB
   output=$(check_schedule)
   [[ $output != *private* && $output == *'H1_HOUR=19'* ]]
   mock_settings=${mock_settings/H1_HOUR=19/H1_HOUR=05}
-  if check_schedule >/dev/null; then exit 1; fi
+  if check_schedule >/dev/null 2>&1; then exit 1; fi
   # Numeric equality in both directions, including digits invalid in octal.
   set_clock() {
     sed -i -E "s/H1_HOUR=.*/H1_HOUR=$1/; s/H1_MINUTE=.*/H1_MINUTE=$2/" "$unit_path"
     mock_settings=$(sed -n 's/^Environment=//p' "$unit_path" |
       sed -E "s/H1_HOUR=.*/H1_HOUR=$3/; s/H1_MINUTE=.*/H1_MINUTE=$4/" | tr '\n' ' ')
   }
-  previous_clock=''
   for pair in '05 00 5 0' '5 0 05 00' '08 09 8 9' '00 00 0 0' '23 59 23 59'; do
     read -r h m hh mm <<< "$pair"
     set_clock "$h" "$m" "$hh" "$mm"
@@ -144,16 +145,47 @@ STUB
   for pair in '05 00 6 0' '05 00 5 1' '05 00 24 0' '05 00 5 60' '05 00 x 0' '05 00 5 0+0'; do
     read -r h m hh mm <<< "$pair"
     set_clock "$h" "$m" "$hh" "$mm"
-    if check_schedule >/dev/null; then exit 1; fi
+    if check_schedule >/dev/null 2>&1; then exit 1; fi
   done
   set_clock 19 30 5 0
-  previous_clock=$'H1_HOUR=5\nH1_MINUTE=0'
-  time=19:30
+  read_schedule previous_schedule
   check_schedule >/dev/null
   output=$(check_schedule report)
   [[ $output == *DropInPaths* ]]
   set_clock 19 30 6 0
-  if check_schedule >/dev/null; then exit 1; fi
+  if check_schedule >/dev/null 2>&1; then exit 1; fi
+
+  # Existing overrides must survive the reload, including the original
+  # anchor, even when the main unit describes a different schedule.
+  printf 'Environment=%s\n' H1_HOUR=13 H1_MINUTE=00 H1_TIME_ZONE=Europe/Moscow H1_ANCHOR=1798365600 H1_SHIFT=10 > "$unit_path"
+  base='H1_HOUR=13 H1_MINUTE=00 H1_TIME_ZONE=Europe/Moscow H1_ANCHOR=1798365600 H1_SHIFT=10'
+  effective='H1_HOUR=11 H1_MINUTE=30 H1_TIME_ZONE=Europe/Moscow H1_ANCHOR=1798360200 H1_SHIFT=10'
+  mock_settings="$effective OTHER=private"
+  read_schedule previous_schedule
+  check_schedule >/dev/null
+  date() {
+    if [[ $1 == +%s ]]; then echo 1798470960; else command date "$@"; fi
+  }
+  output=$(check_schedule report)
+  [[ $output != *private* && $output == *'H1_ANCHOR=1798360200'* ]]
+  [[ $output == *'29.12.2026  11:50'*'30.12.2026  12:00'*'31.12.2026  12:10'* ]]
+  [[ $output != *'13:20'* ]]
+  # Newly changed fields and disappeared overrides must still stop activation.
+  for mock_settings in "$base" "${effective/1798360200/1798360260}" \
+      "${effective/H1_SHIFT=10/H1_SHIFT=0}" "${effective/Europe\/Moscow/UTC}"; do
+    if check_schedule >/dev/null 2>&1; then exit 1; fi
+  done
+  mock_settings="${effective/H1_SHIFT=10/H1_SHIFT=0}"
+  mock_settings="${mock_settings/Europe\/Moscow/UTC}"
+  read_schedule previous_schedule
+  check_schedule >/dev/null
+  output=$(check_schedule report)
+  [[ $output == *'29.12.2026  08:30'*'30.12.2026  08:30'* ]]
+  for mock_settings in "${effective/1798360200/0}" "${effective/1798360200/1+2}" \
+      "${effective/H1_ANCHOR=1798360200/}" "${effective/H1_SHIFT=10/H1_SHIFT=1440}" \
+      "${effective/Europe\/Moscow/InvalidZone}"; do
+    if check_schedule report >/dev/null 2>&1; then exit 1; fi
+  done
 )
 
 echo 'H1Reward · проверка установщика пройдена'

@@ -181,13 +181,100 @@ prompt() {
   printf '%s' "$answer"
 }
 
+valid_zone() {
+  [[ $1 =~ ^[A-Za-z][A-Za-z0-9_+/-]*$ && $1 != posix/* && $1 != right/* &&
+     $1 != localtime && $1 != posixrules ]] &&
+    { [[ ! -d /usr/share/zoneinfo ]] ||
+      { [[ -f "/usr/share/zoneinfo/$1" ]] && [[ $(head -c 4 "/usr/share/zoneinfo/$1") == TZif ]]; }; }
+}
+
+# The hour and minute are setup defaults. The scheduler uses absolute seconds
+# from H1_ANCHOR, including across midnight and daylight saving transitions.
 schedule_summary() {
-  local i
-  printf '  %s  ·  24 ч + %s мин.\n' "$zone" "$shift_min"
+  local start=$1 shift=$2 tz=$3 now i period
+  now=$(date +%s) || return 1
+  period=$((86400 + 60 * shift))
+  if (( start < now )); then
+    start=$((start + (now-start)/period*period))
+    # A two-hour window may still be open. Its state belongs to the service.
+    if (( now-start >= 7200 )); then start=$((start+period)); fi
+  fi
+  printf '  %s  ·  24 ч + %s мин.\n' "$tz" "$shift"
   for i in 0 1 2; do
     printf '  %s%02d%s  ' "$second" "$((i+1))" "$reset"
-    TZ="$zone" date -d "@$((anchor+i*(86400+60*shift_min)))" '+%d.%m.%Y  %H:%M %Z'
+    TZ="$tz" date -d "@$((start+i*period))" '+%d.%m.%Y  %H:%M %Z' || return 1
   done
+}
+
+# Canonicalize only known schedule fields, before using them in arithmetic.
+schedule_value() {
+  local key=$1 value=$2
+  case $key in
+    H1_HOUR) [[ $value =~ ^([01]?[0-9]|2[0-3])$ ]] || return 1 ;;
+    H1_MINUTE) [[ $value =~ ^[0-5]?[0-9]$ ]] || return 1 ;;
+    H1_SHIFT) [[ $value =~ ^[0-9]{1,4}$ ]] && (( 10#$value < 1440 )) || return 1 ;;
+    H1_ANCHOR) [[ $value =~ ^[1-9][0-9]{0,10}$ ]] || return 1 ;;
+    H1_TIME_ZONE) valid_zone "$value" || return 1; printf '%s' "$value"; return 0 ;;
+    *) return 1 ;;
+  esac
+  printf '%d' "$((10#$value))"
+}
+
+schedule_keys=(H1_HOUR H1_MINUTE H1_TIME_ZONE H1_ANCHOR H1_SHIFT)
+declare -A previous_schedule=()
+
+# Only copy the allowlisted fields. Never print the full service environment.
+read_schedule() {
+  local -n schedule_out=$1
+  local settings key raw normalized
+  if ! settings=$(systemctl show "$service.service" -p Environment --value); then
+    printf '  × Не удалось прочитать расписание systemd.\n' >&2
+    return 1
+  fi
+  for key in "${schedule_keys[@]}"; do
+    raw=$(tr ' ' '\n' <<< "$settings" | sed -n "s/^$key=//p" | tail -n 1)
+    if ! normalized=$(schedule_value "$key" "$raw"); then
+      printf '  × Поле %s отсутствует или имеет неверное значение в systemd.\n' "$key" >&2
+      return 1
+    fi
+    # Assigned through a nameref to the caller’s associative array.
+    # shellcheck disable=SC2034
+    schedule_out["$key"]=$normalized
+  done
+}
+
+# Unattended upgrades preserve the effective schedule, including drop-ins.
+# New installs and explicit edits must match the requested configuration.
+check_schedule() {
+  local mode=${1:-install} key raw saved expected failed=0
+  local -A live=()
+  local -a overrides=()
+  read_schedule live || return 1
+  for key in "${schedule_keys[@]}"; do
+    raw=$(sed -n "s/^Environment=$key=//p" "$unit_path" | tail -n 1) || return 1
+    if ! saved=$(schedule_value "$key" "$raw"); then
+      printf '  × Проверьте %s в файле службы.\n' "$key" >&2
+      return 1
+    fi
+    printf '  %s=%s\n' "$key" "${live[$key]}"
+    expected=${previous_schedule[$key]:-$saved}
+    if [[ $mode == install && ${live[$key]} != "$expected" ]]; then
+      printf '  × %s изменился при загрузке службы. Ожидалось %s, получено %s.\n' \
+        "$key" "$expected" "${live[$key]}" >&2
+      failed=1
+    elif [[ ${live[$key]} != "$saved" ]]; then
+      overrides+=("$key")
+    fi
+  done
+  (( failed == 0 )) || return 1
+  if (( ${#overrides[@]} )); then
+    printf '  Настройки systemd имеют приоритет для %s.\n' "${overrides[*]}"
+    printf '  Файлы настроек можно посмотреть командой systemctl show %s -p DropInPaths\n' "$service"
+  fi
+  if [[ $mode == report ]]; then
+    section 'Расписание systemd · три плановых окна'
+    schedule_summary "${live[H1_ANCHOR]}" "${live[H1_SHIFT]}" "${live[H1_TIME_ZONE]}"
+  fi
 }
 
 check_https() {
@@ -215,53 +302,6 @@ check_https() {
     printf '  × %s · curl %s. %s\n' "$address" "$rc" "$reason"
   fi
   return 1
-}
-
-# Compare the unit on disk with the settings loaded by systemd. Never print
-# the whole Environment property, which may contain unrelated secrets.
-check_schedule() {
-  local settings key saved loaded previous limit failed=0
-  local mode=${1:-install}
-  local -a keys=(H1_HOUR H1_MINUTE H1_TIME_ZONE H1_ANCHOR H1_SHIFT)
-  if ! settings=$(systemctl show "$service.service" -p Environment --value); then
-    printf '  × Не удалось прочитать расписание systemd.\n'
-    return 1
-  fi
-  for key in "${keys[@]}"; do
-    saved=$(sed -n "s/^Environment=$key=//p" "$unit_path" | tail -n 1) || saved=''
-    loaded=$(tr ' ' '\n' <<< "$settings" | sed -n "s/^$key=//p" | tail -n 1)
-    if [[ ! $loaded =~ ^[a-zA-Z0-9_+./:-]+$ ]]; then
-      printf '  × %s отсутствует или имеет неверный формат.\n' "$key"
-      failed=1
-      continue
-    fi
-    printf '  %s=%s\n' "$key" "$loaded"
-    case "$key" in
-      *_HOUR|*_MINUTE)
-        limit=59
-        if [[ $key == *_HOUR ]]; then limit=23; fi
-        if [[ ! $loaded =~ ^[0-9]{1,2}$ || ! $saved =~ ^[0-9]{1,2}$ ]] ||
-           (( 10#$loaded > limit || 10#$saved > limit )); then
-          printf '  × %s вне допустимого диапазона или отсутствует.\n' "$key"
-          failed=1
-          continue
-        fi
-        # Compare as decimal even for 08 and 09. Keep the unit file unchanged.
-        if (( 10#$loaded == 10#$saved )); then continue; fi
-        previous=$(sed -n "s/^$key=//p" <<< "${previous_clock:-}" | tail -n 1)
-        if [[ $mode == report ]] || { [[ $previous =~ ^[0-9]{1,2}$ ]] && (( 10#$loaded == 10#$previous )); }; then
-          printf '  ! %s в файле службы — %s, в systemd — %s. Проверьте systemctl show %s -p DropInPaths.\n' \
-            "$key" "$saved" "$loaded" "$service"
-          # H1Reward schedules from H1_ANCHOR and H1_SHIFT.
-          continue
-        fi ;;
-    esac
-    if [[ $loaded != "$saved" ]]; then
-      printf '  × %s отличается от файла службы. Проверьте systemctl show %s -p DropInPaths.\n' "$key" "$service"
-      failed=1
-    fi
-  done
-  return "$failed"
 }
 
 diagnose() {
@@ -423,13 +463,8 @@ done
 exec 9>/run/h1reward-install.lock
 flock -n 9 || fail 'Другой экземпляр установщика уже запущен.'
 
-# Keep an existing systemd clock override on unattended upgrades. Compare
-# again after daemon-reload, before restarting the service.
-previous_clock=''
 if [[ $unattended == true && -f $unit_path ]]; then
-  previous_clock=$(systemctl show "$service.service" -p Environment --value |
-    tr ' ' '\n' | sed -nE '/^H1_(HOUR|MINUTE)=[0-9]{1,2}$/p') ||
-    fail 'Не удалось прочитать действующие настройки systemd.'
+  read_schedule previous_schedule || fail 'Проверьте действующее расписание перед обновлением.'
 fi
 
 saved_setting() {
@@ -448,13 +483,6 @@ if [[ $saved_hour =~ ^([01]?[0-9]|2[0-3])$ && $saved_minute =~ ^[0-5]?[0-9]$ ]];
 elif [[ $unattended == true ]]; then
   fail 'Время в файле службы повреждено. Укажите его в интерактивном режиме.'
 fi
-
-valid_zone() {
-  [[ $1 =~ ^[A-Za-z][A-Za-z0-9_+/-]*$ && $1 != posix/* && $1 != right/* &&
-     $1 != localtime && $1 != posixrules ]] &&
-    { [[ ! -d /usr/share/zoneinfo ]] ||
-      { [[ -f "/usr/share/zoneinfo/$1" ]] && [[ $(head -c 4 "/usr/share/zoneinfo/$1") == TZif ]]; }; }
-}
 
 default_zone="$(saved_setting H1_TIME_ZONE Europe/Moscow)"
 if ! valid_zone "$default_zone"; then
@@ -511,13 +539,14 @@ now=$(date +%s)
 if [[ ! $anchor =~ ^[1-9][0-9]{0,10}$ || -n $entered_time || $zone != "$default_zone" || $shift_min != "$default_shift" ]]; then
   anchor=$(TZ="$zone" date -d "today $time" +%s) || fail 'Недопустимое местное время.'
   if (( anchor + 60 <= now )); then anchor=$(TZ="$zone" date -d "tomorrow $time" +%s); fi
-else
-  period=$((86400+60*shift_min))
-  if (( anchor < now )); then anchor=$((anchor+(now-anchor)/period*period)); fi
-  if (( now-anchor >= 7200 )); then anchor=$((anchor+period)); fi
 fi
-section 'Расписание · три плановых запуска'
-schedule_summary
+# Project upcoming windows only for display. Rewriting the stored anchor on
+# every update caused conflicts with the original anchor in systemd drop-ins.
+planned_anchor=${previous_schedule[H1_ANCHOR]:-$anchor}
+planned_shift=${previous_schedule[H1_SHIFT]:-$shift_min}
+planned_zone=${previous_schedule[H1_TIME_ZONE]:-$zone}
+section 'Расписание · три плановых окна'
+schedule_summary "$planned_anchor" "$planned_shift" "$planned_zone"
 if [[ -f "$unit_path" ]]; then
   printf '\n  Служба перезапустится с текущим профилем браузера.\n'
 fi
@@ -623,7 +652,7 @@ if [[ ! -x $node || $("$node" --version) != v22.* ]]; then
 fi
 export PATH="$node_dir/bin:$PATH"
 
-"$node" -e 'new Intl.DateTimeFormat("en", { timeZone: process.argv[1] })' "$zone" ||
+"$node" -e 'new Intl.DateTimeFormat("en", { timeZone: process.argv[1] })' "$planned_zone" ||
   fail 'Node.js не распознал выбранный часовой пояс.'
 
 if ! id "$service" >/dev/null 2>&1; then
@@ -741,10 +770,13 @@ switch_release "$release"
 keep_release=true
 schedule_failed=false
 start_service() {
-  install -m 0644 "$downloads/new.service" "$unit_path" &&
-    systemctl daemon-reload &&
-    { check_schedule || { schedule_failed=true; return 1; }; } &&
-    systemctl restart "$service.service" &&
+  install -m 0644 "$downloads/new.service" "$unit_path" || return 1
+  systemctl daemon-reload || return 1
+  if ! check_schedule; then
+    schedule_failed=true
+    return 1
+  fi
+  systemctl restart "$service.service" &&
     systemctl is-active --quiet "$service.service" &&
     systemctl enable "$service.service"
 }
@@ -773,7 +805,7 @@ if ! start_service; then
 fi
 
 printf '\n  %s✓%s  H1Reward  ·  служба %s запущена\n\n' "$green" "$reset" "$service"
-schedule_summary
+schedule_summary "$planned_anchor" "$planned_shift" "$planned_zone"
 if [[ $first_slot == true && -f /opt/rust404-promo/current/slot.cjs &&
       -f /var/lib/rust404promo/browser-profile/Default/Preferences &&
       ! -f /var/lib/rust404promo/login.enabled && ! -f /var/lib/rust404promo/eco.enabled &&
